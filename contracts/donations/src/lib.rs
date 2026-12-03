@@ -42,6 +42,7 @@ pub enum DonationError {
     TextTooLong = 11,
     ReceiptNotFound = 12,
     SelfDonation = 13,
+    TokenNotAllowed = 14,
 }
 
 #[contracttype]
@@ -111,6 +112,22 @@ pub struct CampaignClosed {
     pub version: u32,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenAllowed {
+    #[topic]
+    pub token: Address,
+    pub version: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenDisallowed {
+    #[topic]
+    pub token: Address,
+    pub version: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -121,6 +138,7 @@ enum DataKey {
     Campaign(u32),
     Receipt(u64),
     DonorTotal(u32, Address),
+    AllowedToken(Address),
 }
 
 const TTL_THRESHOLD: u32 = 17_280;
@@ -161,6 +179,49 @@ impl Donations {
             .unwrap_or(false)
     }
 
+    // -- Token allowlist --------------------------------------------------
+
+    /// Let new campaigns accept `token`. Admin only.
+    ///
+    /// Campaign totals trust the token's `transfer`, so only tokens the admin
+    /// has reviewed (for example the native XLM SAC) may be used.
+    pub fn allow_token(env: Env, token: Address) -> Result<(), DonationError> {
+        Self::admin(&env)?.require_auth();
+        let key = DataKey::AllowedToken(token.clone());
+        env.storage().persistent().set(&key, &true);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        TokenAllowed {
+            token,
+            version: EVENT_SCHEMA_VERSION,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Stop new campaigns from using `token`. Admin only. Campaigns that
+    /// already use it keep accepting donations until they close or expire.
+    pub fn disallow_token(env: Env, token: Address) -> Result<(), DonationError> {
+        Self::admin(&env)?.require_auth();
+        env.storage()
+            .persistent()
+            .remove(&DataKey::AllowedToken(token.clone()));
+        TokenDisallowed {
+            token,
+            version: EVENT_SCHEMA_VERSION,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn is_token_allowed(env: Env, token: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AllowedToken(token))
+            .unwrap_or(false)
+    }
+
     // -- Campaigns --------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
@@ -185,6 +246,9 @@ impl Donations {
         }
         if title.is_empty() || title.len() > MAX_TITLE_LEN || description.len() > MAX_TEXT_LEN {
             return Err(DonationError::TextTooLong);
+        }
+        if !Self::is_token_allowed(env.clone(), token.clone()) {
+            return Err(DonationError::TokenNotAllowed);
         }
 
         let id: u32 = Self::campaign_count(env.clone()) + 1;
