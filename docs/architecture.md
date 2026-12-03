@@ -34,8 +34,9 @@ invoke`.
    receipt to the transaction on Stellar Expert.
 3. **Admin is set at deploy time.** `__constructor(admin)` runs inside the
    deploy transaction, so no one can initialize the contract first.
-4. **Small surface.** Seven write paths would be easy to add; the contract has
-   three (`create_campaign`, `donate`, `close_campaign`) plus the admin pause.
+4. **Small surface.** There are three write paths (`create_campaign`,
+   `donate`, `close_campaign`) plus the admin pause. Each new one is a new
+   thing to audit, so features are added only when the app needs them.
 
 ## 3. Storage
 
