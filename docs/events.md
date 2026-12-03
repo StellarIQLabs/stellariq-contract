@@ -1,0 +1,79 @@
+# Donation events
+
+The `donations` contract publishes three events. The indexer in
+`stellariq-data` (`packages/protocols/src/donations.ts`) turns them into the
+campaign and donation tables that the app reads.
+
+## Layout
+
+Events are declared with `#[contractevent]`:
+
+- `topics[0]` is the event name as a `Symbol`.
+- The fields marked `#[topic]` follow, in declaration order.
+- All other fields arrive in the event data as a map keyed by field name.
+- Every event carries `version` in its data. It is `EVENT_SCHEMA_VERSION`
+  (currently `1`) and changes only when a field is removed or changes type.
+
+Failed transactions publish nothing, so every event the indexer sees comes
+from a call that succeeded.
+
+## `campaign_created`
+
+| Part | Field | Type |
+|---|---|---|
+| topic 0 | `"campaign_created"` | Symbol |
+| topic 1 | `campaign_id` | u32 |
+| data | `creator` | Address |
+| data | `beneficiary` | Address |
+| data | `token` | Address |
+| data | `goal` | i128 |
+| data | `deadline` | u64 (unix seconds) |
+| data | `version` | u32 |
+
+Title and description are not in the event to keep it small. Read them once
+with `get_campaign(campaign_id)`.
+
+## `donation_made`
+
+| Part | Field | Type |
+|---|---|---|
+| topic 0 | `"donation_made"` | Symbol |
+| topic 1 | `campaign_id` | u32 |
+| topic 2 | `donor` | Address |
+| data | `receipt_id` | u64 |
+| data | `amount` | i128 |
+| data | `raised` | i128 (campaign total after this donation) |
+| data | `version` | u32 |
+
+`receipt_id` is unique across all campaigns. `raised` lets an indexer that
+missed earlier events still show the right total.
+
+## `campaign_closed`
+
+| Part | Field | Type |
+|---|---|---|
+| topic 0 | `"campaign_closed"` | Symbol |
+| topic 1 | `campaign_id` | u32 |
+| data | `raised` | i128 (final total) |
+| data | `version` | u32 |
+
+## Indexing rules
+
+1. Subscribe to the contract id in `deployments/<network>-donations.json`.
+2. Use `receipt_id` as the idempotency key for donations, so replaying a ledger
+   range never double counts.
+3. Treat `raised` in `donation_made` as authoritative for the campaign total.
+4. Ignore event names you do not know. New events may be added without
+   changing `version`.
+
+## Example (CLI)
+
+```sh
+stellar events --network testnet \
+  --id CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX \
+  --start-ledger <recent ledger> --output pretty
+```
+
+## Schema history
+
+- v1 (2026-10-08): `campaign_created`, `donation_made`, `campaign_closed`.
