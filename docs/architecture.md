@@ -49,6 +49,7 @@ invoke`.
 | `Campaign(id)` | persistent | `Campaign` | totals updated on every donation |
 | `Receipt(id)` | persistent | `Receipt` | written once, never changed |
 | `DonorTotal(campaign, donor)` | persistent | `i128` | used to count unique donors |
+| `AllowedToken(token)` | persistent | `bool` | tokens new campaigns may use |
 
 TTL: instance storage and every persistent entry written by the contract are
 extended to about 30 days (518,400 ledgers) when touched. Entries that are not
@@ -87,6 +88,7 @@ number, so existing values are never renumbered.
 | 11 | TextTooLong | empty or long title, long description or memo |
 | 12 | ReceiptNotFound | unknown receipt id |
 | 13 | SelfDonation | donor is the campaign beneficiary |
+| 14 | TokenNotAllowed | `create_campaign` with a token not on the allowlist |
 
 ## 6. Related documents
 
