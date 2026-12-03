@@ -112,6 +112,18 @@ pub struct CampaignClosed {
     pub version: u32,
 }
 
+/// Published once, by the donation that takes `raised` from below `goal` to
+/// at or above it. `raised` only grows, so it can never fire twice.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GoalReached {
+    #[topic]
+    pub campaign_id: u32,
+    pub raised: i128,
+    pub goal: i128,
+    pub version: u32,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenAllowed {
@@ -369,6 +381,7 @@ impl Donations {
             .persistent()
             .extend_ttl(&total_key, TTL_THRESHOLD, TTL_EXTEND);
 
+        let raised_before = c.raised;
         c.raised = c
             .raised
             .checked_add(amount)
@@ -404,6 +417,15 @@ impl Donations {
             version: EVENT_SCHEMA_VERSION,
         }
         .publish(&env);
+        if raised_before < c.goal && c.raised >= c.goal {
+            GoalReached {
+                campaign_id,
+                raised: c.raised,
+                goal: c.goal,
+                version: EVENT_SCHEMA_VERSION,
+            }
+            .publish(&env);
+        }
         Ok(receipt_id)
     }
 

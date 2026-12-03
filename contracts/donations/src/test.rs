@@ -319,3 +319,67 @@ fn stranger_cannot_change_allowlist() {
     assert!(client.try_disallow_token(&token).is_err());
     assert!(!client.is_token_allowed(&token));
 }
+
+// -- Goal reached -----------------------------------------------------------
+
+fn goal_events(f: &Fixture) -> usize {
+    let goal_topic = soroban_sdk::xdr::ScVal::Symbol("goal_reached".try_into().unwrap());
+    f.env
+        .events()
+        .all()
+        .filter_by_contract(&f.id)
+        .events()
+        .iter()
+        .filter(|e| match &e.body {
+            soroban_sdk::xdr::ContractEventBody::V0(v0) => v0.topics.first() == Some(&goal_topic),
+        })
+        .count()
+}
+
+fn give(f: &Fixture, campaign: u32, amount: i128) {
+    f.client
+        .donate(&f.donor, &campaign, &amount, &String::from_str(&f.env, ""));
+}
+
+#[test]
+fn goal_reached_fires_on_exact_goal() {
+    let f = setup();
+    let id = open_campaign(&f); // goal 500_000
+
+    give(&f, id, 499_999);
+    assert_eq!(goal_events(&f), 0);
+
+    give(&f, id, 1);
+    let expected = GoalReached {
+        campaign_id: id,
+        raised: 500_000,
+        goal: 500_000,
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    let events = f.env.events().all().filter_by_contract(&f.id);
+    assert_eq!(events.events().last(), Some(&expected));
+    assert_eq!(goal_events(&f), 1);
+}
+
+#[test]
+fn goal_reached_fires_once_on_overshoot() {
+    let f = setup();
+    let id = open_campaign(&f);
+
+    give(&f, id, 700_000);
+    let expected = GoalReached {
+        campaign_id: id,
+        raised: 700_000,
+        goal: 500_000,
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    let events = f.env.events().all().filter_by_contract(&f.id);
+    assert_eq!(events.events().last(), Some(&expected));
+
+    // Later donations to a funded campaign do not repeat the event.
+    give(&f, id, 10);
+    assert_eq!(goal_events(&f), 0);
+    assert_eq!(f.client.get_campaign(&id).raised, 700_010);
+}
