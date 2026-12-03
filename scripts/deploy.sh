@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 #
-# Deploy the StellarIQ router to Stellar.
+# Deploy the StellarIQ Give donations contract to Stellar.
 #
 #   ./scripts/deploy.sh [testnet]            # default: testnet
 #   ./scripts/deploy.sh mainnet --confirm-mainnet
 #
-# Only the ROUTER is ever deployed. The test adapter is test-only and this
-# script refuses to deploy anything else.
+# Only the donations contract is deployed. The admin is set by the
+# constructor in the same transaction as the deploy, so it cannot be
+# front-run.
 #
 # Required environment (see .env.example):
 #   STELLAR_SOURCE_ACCOUNT  a `stellar keys` identity name (NOT a secret key)
-#   ADMIN_ADDRESS            the Stellar address that will own the router
+#   ADMIN_ADDRESS            the Stellar address that will administer the contract
 #
 # The script: validates env -> validates network/identity -> builds -> deploys
-# -> initializes atomically -> records metadata -> verifies. Any failure
+# (constructor sets admin) -> records metadata -> verifies. Any failure
 # aborts before the next step (set -euo pipefail).
 #
 # Secrets policy: secret keys live ONLY in `stellar keys` identities (OS
@@ -25,7 +26,7 @@ NETWORK="${1:-testnet}"
 CONFIRM="${2:-}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOYMENTS_DIR="$REPO_ROOT/deployments"
-WASM="$REPO_ROOT/target/wasm32v1-none/release/stellariq_router.wasm"
+WASM="$REPO_ROOT/target/wasm32v1-none/release/stellariq_donations.wasm"
 
 # Load .env if present (non-secret defaults only; never commit real .env).
 if [ -f "$REPO_ROOT/.env" ]; then
@@ -70,35 +71,27 @@ log "building contracts (stellar contract build)"
 WASM_HASH="$(sha256sum "$WASM" | cut -d' ' -f1)"
 log "wasm sha256=$WASM_HASH"
 
-# --- 5. Deploy (router only, by construction) -----------------------------------
-log "deploying router"
+# --- 5. Deploy and run the constructor -------------------------------------------
+log "deploying donations (admin=$ADMIN)"
 DEPLOY_OUT="$(stellar contract deploy \
   --wasm "$WASM" \
   --source-account "$SOURCE" \
-  --network "$NETWORK")"
+  --network "$NETWORK" \
+  -- --admin "$ADMIN")"
 CONTRACT_ID="$(echo "$DEPLOY_OUT" | grep -Eo 'C[A-Z0-9]{55}' | tail -n 1)"
 [ -n "$CONTRACT_ID" ] || fail "could not parse contract id from deploy output: $DEPLOY_OUT"
-log "router contract id: $CONTRACT_ID"
+log "donations contract id: $CONTRACT_ID"
 
-# --- 6. Initialize atomically (permissionless one-shot: must follow deploy) -----
-log "initializing router (admin=$ADMIN)"
-stellar contract invoke \
-  --id "$CONTRACT_ID" \
-  --source-account "$SOURCE" \
-  --network "$NETWORK" \
-  -- initialize --admin "$ADMIN" >/dev/null
-log "initialized"
-
-# --- 7. Record deployment metadata (no secrets, ever) ---------------------------
+# --- 6. Record deployment metadata (no secrets, ever) ---------------------------
 mkdir -p "$DEPLOYMENTS_DIR"
 COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-VERSION="$(grep '^version' "$REPO_ROOT/contracts/router/Cargo.toml" | head -n 1 | cut -d'"' -f2)"
+VERSION="$(grep '^version' "$REPO_ROOT/contracts/donations/Cargo.toml" | head -n 1 | cut -d'"' -f2)"
 STAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-META="$DEPLOYMENTS_DIR/$NETWORK-router.json"
+META="$DEPLOYMENTS_DIR/$NETWORK-donations.json"
 cat > "$META" <<EOF
 {
   "network": "$NETWORK",
-  "contract": "router",
+  "contract": "donations",
   "contractId": "$CONTRACT_ID",
   "wasmSha256": "$WASM_HASH",
   "deployedAt": "$STAMP",
@@ -110,7 +103,7 @@ cat > "$META" <<EOF
 EOF
 log "metadata written to $META"
 
-# --- 8. Verify ------------------------------------------------------------------
+# --- 7. Verify ------------------------------------------------------------------
 log "running post-deploy verification"
 "$REPO_ROOT/scripts/verify.sh" "$NETWORK" "$CONTRACT_ID"
 log "DEPLOY OK: $CONTRACT_ID on $NETWORK"
