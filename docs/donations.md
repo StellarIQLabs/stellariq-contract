@@ -16,8 +16,6 @@ transparency.
    beneficiary inside the same transaction. The contract never holds funds.
 3. The contract updates the campaign totals, stores a `Receipt` and emits a
    `donation_made` event that the app and indexer read.
-4. To give a different asset, the app first converts it with the StellarIQ
-   swap router, then calls `donate` with the campaign token.
 
 ## Entry points
 
