@@ -42,7 +42,7 @@ but several affect how far the numbers can be trusted.
 
 | Id | Risk | Impact | Tracked in |
 |---|---|---|---|
-| R-1 | **Any token contract can be used for a campaign.** `raised` is increased after `transfer` returns, so a creator who deploys a fake token whose `transfer` does nothing can make a campaign look funded. | Misleading totals on that campaign. The app only lists campaigns in the accepted token, but the contract does not enforce it. | #6 token allowlist |
+| R-1 | **Any token contract can be used for a campaign.** `raised` is increased after `transfer` returns, so a creator who deploys a fake token whose `transfer` does nothing can make a campaign look funded. | Misleading totals on that campaign. **Fixed in source** by the admin token allowlist (`TokenNotAllowed`). The testnet deployment predates the fix until it is redeployed. | #6 |
 | R-2 | **Beneficiary consent is not required.** A creator can name any address as beneficiary and any title, so a campaign can pretend to be a real charity. Funds still go to the named address. | Impersonation. | #5 |
 | R-3 | **Fee-on-transfer tokens.** `raised` records the amount sent, not the amount the beneficiary received. | Totals higher than received funds for such tokens. Native XLM is not affected. | #8 |
 | R-4 | **No upgrade path.** A bug fix needs a new deployment and an indexer config change. | Operational. | #1 |
@@ -63,7 +63,7 @@ without `mock_all_auths`), #17 (boundaries), #18 (error codes) and #24
 
 ## 6. Before mainnet
 
-1. Fix R-1 and R-2 in the contract, not only in the app.
+1. Redeploy with the allowlist (R-1) and fix R-2 in the contract, not only in the app.
 2. Add an upgrade path and admin rotation (R-4, R-5).
 3. Close the test gaps listed above.
 4. Get an external review.
