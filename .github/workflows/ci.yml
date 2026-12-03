@@ -55,8 +55,6 @@ jobs:
           stellar --version
       - name: Build contracts
         run: stellar contract build
-      - name: Verify WASM artifacts
+      - name: Verify WASM artifact
         run: |
-          ls -lh target/wasm32v1-none/release/stellariq_router.wasm
-          ls -lh target/wasm32v1-none/release/stellariq_test_adapter.wasm
           ls -lh target/wasm32v1-none/release/stellariq_donations.wasm
