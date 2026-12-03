@@ -57,6 +57,16 @@ missed earlier events still show the right total.
 | data | `raised` | i128 (final total) |
 | data | `version` | u32 |
 
+## `token_allowed` and `token_disallowed`
+
+| Part | Field | Type |
+|---|---|---|
+| topic 0 | `"token_allowed"` or `"token_disallowed"` | Symbol |
+| topic 1 | `token` | Address |
+| data | `version` | u32 |
+
+Published when the admin changes which tokens new campaigns may use.
+
 ## Indexing rules
 
 1. Subscribe to the contract id in `deployments/<network>-donations.json`.
@@ -77,3 +87,4 @@ stellar events --network testnet \
 ## Schema history
 
 - v1 (2026-10-08): `campaign_created`, `donation_made`, `campaign_closed`.
+- v1, additive: `token_allowed`, `token_disallowed`.
