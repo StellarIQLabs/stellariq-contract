@@ -12,6 +12,9 @@
 # Required environment (see .env.example):
 #   STELLAR_SOURCE_ACCOUNT  a `stellar keys` identity name (NOT a secret key)
 #   ADMIN_ADDRESS            the Stellar address that will administer the contract
+#   ALLOWED_TOKEN            optional SEP-41 token to allow for campaigns right
+#                            after deploy (defaults to the network's native XLM
+#                            SAC). The source identity must be the admin.
 #
 # The script: validates env -> validates network/identity -> builds -> deploys
 # (constructor sets admin) -> records metadata -> verifies. Any failure
@@ -82,7 +85,20 @@ CONTRACT_ID="$(echo "$DEPLOY_OUT" | grep -Eo 'C[A-Z0-9]{55}' | tail -n 1)"
 [ -n "$CONTRACT_ID" ] || fail "could not parse contract id from deploy output: $DEPLOY_OUT"
 log "donations contract id: $CONTRACT_ID"
 
-# --- 6. Record deployment metadata (no secrets, ever) ---------------------------
+# --- 6. Allow the first campaign token ----------------------------------------
+TOKEN="${ALLOWED_TOKEN:-$(stellar contract id asset --asset native --network "$NETWORK")}"
+if [ "$(stellar keys address "$SOURCE")" = "$ADMIN" ]; then
+  log "allowing campaign token $TOKEN"
+  stellar contract invoke \
+    --id "$CONTRACT_ID" \
+    --source-account "$SOURCE" \
+    --network "$NETWORK" \
+    -- allow_token --token "$TOKEN" >/dev/null
+else
+  log "source is not the admin: the admin must run allow_token --token $TOKEN"
+fi
+
+# --- 7. Record deployment metadata (no secrets, ever) ---------------------------
 mkdir -p "$DEPLOYMENTS_DIR"
 COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 VERSION="$(grep '^version' "$REPO_ROOT/contracts/donations/Cargo.toml" | head -n 1 | cut -d'"' -f2)"
@@ -98,12 +114,13 @@ cat > "$META" <<EOF
   "commit": "$COMMIT",
   "version": "$VERSION",
   "admin": "$ADMIN",
+  "acceptedToken": "$TOKEN",
   "deployerIdentity": "$SOURCE"
 }
 EOF
 log "metadata written to $META"
 
-# --- 7. Verify ------------------------------------------------------------------
+# --- 8. Verify ------------------------------------------------------------------
 log "running post-deploy verification"
 "$REPO_ROOT/scripts/verify.sh" "$NETWORK" "$CONTRACT_ID"
 log "DEPLOY OK: $CONTRACT_ID on $NETWORK"
