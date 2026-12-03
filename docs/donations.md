@@ -11,7 +11,8 @@ transparency.
 ## How it works
 
 1. A campaign is created with a beneficiary wallet, the token it accepts, a
-   goal and a deadline.
+   goal and a deadline. The token must be on the admin's allowlist, which
+   starts with native XLM.
 2. A donor calls `donate`. The token moves from the donor **directly** to the
    beneficiary inside the same transaction. The contract never holds funds.
 3. The contract updates the campaign totals, stores a `Receipt` and emits a
@@ -26,7 +27,9 @@ transparency.
 | `donate(donor, campaign_id, amount, memo)` | donor | returns receipt id |
 | `close_campaign(caller, id)` | creator or admin | stops new donations |
 | `set_paused(paused)` | admin | emergency stop |
-| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `admin_address` | none | read only |
+| `allow_token(token)` | admin | lets new campaigns use `token` |
+| `disallow_token(token)` | admin | blocks new campaigns with `token`; existing ones are unaffected |
+| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
 
 ## Events
 
@@ -35,6 +38,8 @@ transparency.
 | `campaign_created` | `campaign_id` | creator, beneficiary, token, goal, deadline, version |
 | `donation_made` | `campaign_id`, `donor` | receipt_id, amount, raised, version |
 | `campaign_closed` | `campaign_id` | raised, version |
+| `token_allowed` | `token` | version |
+| `token_disallowed` | `token` | version |
 
 ## Try it from the CLI
 
