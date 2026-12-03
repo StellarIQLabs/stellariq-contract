@@ -1,17 +1,18 @@
 # StellarIQ Contracts
 
-Soroban smart contracts for **StellarIQ Give**: transparent charity
-donations on Stellar. Donors give in any Stellar asset, charities receive the
-token they asked for, and every donation leaves a public on-chain receipt.
+Soroban smart contract for **StellarIQ Give**: transparent charity
+donations on Stellar. Donations go straight from the donor's wallet to the
+charity's wallet, the contract never holds funds, and every donation leaves a
+public on-chain receipt.
 
 **Live demo:** https://stellariq-web.vercel.app (testnet) | **API:** https://stellariq-api-p1hz.onrender.com/docs
 
 | Contract | Purpose | Testnet |
 |---|---|---|
 | `donations` | Charity campaigns, direct-to-beneficiary donations, receipts | [`CBCHKIDR...F2KX`](https://stellar.expert/explorer/testnet/contract/CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX) |
-| `router` | Multi-hop swap router that converts a donor's asset into the campaign token | [`CC277AA6...VHSP`](https://stellar.expert/explorer/testnet/contract/CC277AA6E6WZIQRA4N45TQ3O6VV5MUSDMRZCNHO43QENMYXV6E5OVHSP) |
 
 - Donations: [`docs/donations.md`](docs/donations.md)
+- Events: [`docs/events.md`](docs/events.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - App integration: [`docs/integration.md`](docs/integration.md)
 - Security review: [`docs/security-review.md`](docs/security-review.md)
@@ -21,17 +22,14 @@ token they asked for, and every donation leaves a public on-chain receipt.
 
 ```
 contracts/donations/     # charity campaigns and donation receipts
-contracts/router/        # swap router used to convert donations
-contracts/test-adapter/  # TEST-ONLY protocol adapter (never deployed)
-interfaces/              # shared contract types (assets, routes, errors, events)
-scripts/                 # deployment / verification tooling (Task 10)
-deployments/             # deployment metadata per network (Task 12)
+scripts/                 # deploy.sh and verify.sh
+deployments/             # deployment record per network
 docs/                    # architecture, events, security, integration
 ```
 
-Flow: `stellariq-app` → quote from `stellariq-data` → build tx → wallet signs →
-Soroban executes → `stellariq-data` indexes events. Contracts never depend on
-any centralized API at execution time.
+Flow: `stellariq-app` builds a `donate` transaction, the donor's wallet signs
+it, Soroban moves the funds and stores the receipt, and the indexer reads the
+events. The contract never depends on an off-chain service.
 
 ## Toolchain
 
