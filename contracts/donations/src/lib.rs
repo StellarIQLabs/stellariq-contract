@@ -12,9 +12,6 @@
 //!   withdraw path to attack and nothing to drain.
 //! - Every donation emits a `donation_made` event and stores a receipt that
 //!   anyone can look up by id, which is what the app and indexer read.
-//! - Donating any other asset is handled off-contract by the StellarIQ swap
-//!   router: the app converts first, then calls `donate` with the campaign
-//!   token, in one transaction.
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token::TokenClient,

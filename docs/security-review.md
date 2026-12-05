@@ -1,102 +1,69 @@
-# StellarIQ Contracts - Security Review (v0.1 testnet)
+# Security review: donations contract
 
-Date: 2026-09-11. Scope: `contracts/router`, `contracts/test-adapter`
-(test-only), `interfaces`. Method: manual code review against the checklist in
-the build task + targeted attack-case tests. All HIGH findings below are
-resolved in this commit; open items are tracked as known limitations.
+Scope: `contracts/donations` at version 0.1.0, as deployed on testnet
+(`CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX`).
+Method: manual review of `src/lib.rs` and the test suite. This is an internal
+review, not an external audit.
 
-## 1. Threat model
+## 1. What is at risk
 
-**Assets at risk:** trader input tokens during execution (transient), correctness
-of settlement accounting (events the indexer trusts), admin authority over the
-protocol registry and code.
+- **Donor funds** while a donation is in flight.
+- **Trust in the numbers.** Campaign totals, donor counts and receipts are
+  what donors and charities rely on. Wrong numbers are a real harm even if no
+  token is stolen.
+- **Availability** of donations for open campaigns.
 
-**Actors:**
+## 2. Actors
 
-| Actor | Power | Assumed behavior |
+| Actor | Can do | Assumed behavior |
 |---|---|---|
-| Trader | signs exact `swap` args; holds input tokens | self-interested, benign |
-| Admin | pause, registry, admin rotation, code upgrade | trusted but fallible; key compromise in scope |
-| Adapter contract | receives hop input, delivers hop output | UNTRUSTED for reporting (may lie, fail, grief) |
-| SEP-41 token contracts | debit/credit balances | standard semantics assumed (see limitations) |
-| Network / ledger timestamp | close-time oracle for deadlines | honest-majority Stellar validators |
-| `stellariq-data` / `stellariq-app` | quote routes, build txs | may be DOWN at execution (must not matter) |
+| Donor | `donate` with their own funds | may be malicious |
+| Campaign creator | `create_campaign`, `close_campaign` on their campaigns | may be malicious |
+| Admin | `set_paused`, close any campaign | trusted; key loss or theft is in scope |
+| Token contract | performs the SEP-41 `transfer` | chosen by the creator, so untrusted |
+| Indexer and app | read events and storage | not trusted by the contract |
 
-**Out of scope for v0.1:** mainnet deployment, external audit, live-DEX adapter
-implementations, privacy (all inputs are public by design).
+## 3. Checks that hold
 
-## 2. Authentication & authorization - PASS
+| Area | Finding |
+|---|---|
+| Custody | The contract never holds tokens. `donate` transfers donor to beneficiary in one call; there is no withdraw path. |
+| Authorization | `donate` requires the donor's auth, `create_campaign` the creator's, `close_campaign` the caller's plus a creator or admin check, `set_paused` the admin's. |
+| Initialization | The admin is set by `__constructor` in the deploy transaction, so it cannot be front-run. |
+| Arithmetic | `raised` uses `checked_add`. The release profile keeps `overflow-checks = true`, so counters panic instead of wrapping. |
+| Input limits | Goal and amount must be positive, the deadline must be in the future, and title, description and memo are length limited. |
+| Atomicity | If the token transfer fails, the whole invocation reverts: no receipt, no event, no total change. |
+| Panics | No `unwrap`, `expect` or `panic!` in contract code. |
 
-- `swap` calls `trader.require_auth()` FIRST thing after pause/init checks:
-  Stellar binds the signature to the exact route, minimums and deadline.
-  Tampering with any byte invalidates authorization. Proven by
-  `unauthorized_admin_call_fails` (no-mock negative test) and blanket-mock
-  positive tests.
-- All management functions (`set_admin`, `set_paused`, `set_protocol`,
-  `remove_protocol`, `upgrade`) require the STORED admin's auth. There is no
-  backdoor role, no hard-coded admin, no hard-coded address (verified by grep).
-- Token movement uses SEP-41 `transfer` (no `approve`/`allowance` UX, no
-  allowance-griefing surface). Nested token auth propagates from the trader's
-  top-level signature - the standard Soroban pattern wallets already support.
-- `initialize` is permissionless by design (first-come). MITIGATION:
-  deployment tooling MUST initialize atomically in the deploy flow
-  (`scripts/deploy.sh` does deploy+initialize before any other use).
-  Documented, not code-fixable without harming testability.
+## 4. Open risks
 
-## 3. Attack surfaces & mitigations
+These are known and tracked. None of them lets anyone take a donor's funds,
+but several affect how far the numbers can be trusted.
 
-| # | Surface | Analysis | Disposition |
+| Id | Risk | Impact | Tracked in |
 |---|---|---|---|
-| S-1 | Malicious adapter lies about output (esp. final hop) | HIGH. Pre-review code chained the adapter's RETURN value. An adapter delivering 0 while reporting 1M on the final hop would have settled "successfully" while the trader received nothing. Intermediate-hop lies self-destructed (next transfer underfunded → trap), but the final hop had no backstop. | FIXED: per-hop on-chain delivery verification via recipient balance delta; only verified amounts are checked, chained and emitted. Inflated reports → `SwapFailed`, revert. Proven by `inflated_report_fails_closed`, `inflated_report_mid_route_fails_atomically`, `deflated_report_settles_on_verified_delivery`. |
-| S-2 | Unknown-protocol route wastes trader funds mid-execution | LOW (atomicity already prevented loss; only fee wasted). Protocol lookup happened inside the loop AFTER input was pulled. | FIXED: registry pre-check loop before any fund movement. |
-| S-3 | Reentrant adapter calling back into the router | A reentered `swap` needs `trader.require_auth` for DIFFERENT args → host rejects (no auth entry). Reentered admin fns need admin auth → rejected. Reentered views are read-only. An adapter pulling router funds directly (`transfer` with `from=router`) fails: the router is not the direct invoker of that nested call, so invoker-based contract auth does not apply. Exposure is bounded to the already-forwarded hop input, which verification (S-1) covers. | Accepted by construction + host semantics. Not unit-testable under `mock_all_auths` (mocks allow everything); documented here instead. |
-| S-4 | Integer overflow / precision loss | No floats anywhere (grep-verified). All rate math via `checked_mul_div` (returns `None`, never wraps). Nonce via `checked_add`. Release profile keeps `overflow-checks = true`. Division truncates toward zero - deterministic, documented, and pinned by `three_hop_truncation_is_deterministic`. | PASS |
-| S-5 | Unbounded execution (gas griefing) | Route length capped at `MAX_HOPS = 5` (checked before validation). No loops over storage, no recursion. Registry writes are admin-only. | PASS |
-| S-6 | Slippage / stale quotes | Global `amount_out_min > 0` MANDATORY (cannot opt out), per-hop minimums, `deadline` vs ledger timestamp (equality allowed, tested). Atomic revert on any breach - no partial fills, proven by balance assertions on every failure test. | PASS |
-| S-7 | Panics / unwraps on adversarial input | `unwrap()`/`expect()`/`panic!` grep: ZERO occurrences in contract code (test code uses none either - all assertions are explicit `assert_eq!` on `try_` results). All fallible paths return `RouterError`. | PASS |
-| S-8 | Arbitrary external calls | Router calls exactly: SEP-41 `transfer`/`balance` on trader-supplied TOKEN addresses (token interface is fixed and failures trap safely), and `swap` on REGISTRY-RESOLVED adapters via the generated typed client. No delegatecall-style primitive exists; `pool` is opaque data, never a call target. | PASS |
-| S-9 | Front-running / sandwich | Contract-level: slippage minimums + deadlines are the defense; ordering protection belongs to the quote layer (`stellariq-data`) and Stellar ordering. Router adds no extractable edge (no resident liquidity to skew). | Accepted, documented |
-| S-10 | Replay | No off-chain signatures consumed; Stellar sequence numbers prevent tx replay. No replayable claim exists in the contract. | PASS |
-| S-11 | Storage bricking (TTL expiry) | Instance TTL extended on `initialize`, every admin write, and every `swap`; protocol entries get persistent TTL extension on registration. | PASS |
-| S-12 | Fee-on-transfer / rebasing / hook tokens | Accounting assumes exact transfers. Such tokens fail SAFE (delivery verification / balance checks reject) but may fail spuriously. | Accepted limitation (documented; no code change - supporting them needs a different accounting model) |
-| S-13 | Event forgery / indexer confusion | Events are emitted by the contract itself post-checks; reverted txs emit nothing (host semantics). Topics + `execution_id` join hops to swaps; schema versioned (`EVENT_SCHEMA_VERSION = 1`). | PASS |
-| S-14 | Dust stranding via over-delivery | Chaining the VERIFIED delta (not the report) means over-delivery flows to the recipient, never strands. Router holds no balance past the tx in any tested path. | PASS |
+| R-1 | **Any token contract can be used for a campaign.** `raised` is increased after `transfer` returns, so a creator who deploys a fake token whose `transfer` does nothing can make a campaign look funded. | Misleading totals on that campaign. The app only lists campaigns in the accepted token, but the contract does not enforce it. | #6 token allowlist |
+| R-2 | **Beneficiary consent is not required.** A creator can name any address as beneficiary and any title, so a campaign can pretend to be a real charity. Funds still go to the named address. | Impersonation. | #5 |
+| R-3 | **Fee-on-transfer tokens.** `raised` records the amount sent, not the amount the beneficiary received. | Totals higher than received funds for such tokens. Native XLM is not affected. | #8 |
+| R-4 | **No upgrade path.** A bug fix needs a new deployment and an indexer config change. | Operational. | #1 |
+| R-5 | **Single admin key, no rotation.** | A lost key means pause and admin close can never be used again. | #2 |
+| R-6 | **Archival.** Campaigns and receipts not touched for about 30 days are archived and must be restored before reads succeed. | Old receipts fail to load until restored. | #9 |
+| R-7 | **Pause events.** `set_paused` publishes no event, so off-chain monitoring cannot see it. | Monitoring gap. | #3 |
 
-## 4. Known limitations (accepted for testnet v0.1)
+Mitigation in place today for R-1 and R-2: the app and API show only campaigns
+that use the accepted XLM token, and all demo campaigns are labelled as demos.
 
-1. No per-token allowlist - execution is permissionless by design.
-2. No protocol fees.
-3. No upgrade time-lock - admin can replace code immediately. REQUIRED before
-   mainnet (timelock + announcement discipline).
-4. No live-DEX adapters shipped - execution proven via the test adapter; each
-   production adapter needs its own review before registration.
-5. Permissionless one-shot `initialize` - deploy flow must init atomically.
-6. Ledger-timestamp deadlines are coarse (~5s); sub-ledger precision is not
-   available on Stellar by design.
-7. Fee-on-transfer / rebasing tokens unsupported (fail safe, not supported).
+## 5. Tests
 
-## 5. Remaining risks
+`cargo test --workspace` covers creation and validation, direct transfer to
+the beneficiary, unique donor counting, deadline and closed checks, close
+permissions and the pause switch. Gaps are tracked in #15 (events), #16 (auth
+without `mock_all_auths`), #17 (boundaries), #18 (error codes) and #24
+(property tests).
 
-- **Admin key compromise** → attacker can register a griefing adapter (denial
-  of swaps, NOT theft - S-1 fix holds), pause the router, or push malicious
-  code. Mitigation path: hardware-backed admin, then multisig + timelock
-  before mainnet.
-- **Production adapters** are new trusted code when written - each must be
-  reviewed against this same checklist, ESPECIALLY honest-delivery behavior
-  (verification catches lies, but a venue that silently keeps input AND
-  delivers will pass verification while the venue itself stole - that is
-  venue risk, outside the router's visibility).
-- **No external audit yet** - required before mainnet. This document is a
-  developer security pass, not a substitute.
+## 6. Before mainnet
 
-## 6. Verification for this review
-
-- `cargo fmt --all` - clean
-- `cargo clippy --workspace --all-targets` - zero warnings
-- `cargo test --workspace` - all pass (8 interfaces + 36 router, incl. 3 new
-  delivery-verification tests that FAIL on the pre-fix code by construction:
-  pre-fix, the inflated report chained 5000 and returned success)
-- `stellar contract build` - clean, exports audited (`initialize`, `set_admin`,
-  `set_paused`, `set_protocol`, `remove_protocol`, `upgrade`, views, `swap`)
-- Dangerous-pattern grep (`unwrap|expect|panic!|unchecked|hard-coded
-  secrets/keys/addresses`) - clean (one comment-only match)
+1. Fix R-1 and R-2 in the contract, not only in the app.
+2. Add an upgrade path and admin rotation (R-4, R-5).
+3. Close the test gaps listed above.
+4. Get an external review.

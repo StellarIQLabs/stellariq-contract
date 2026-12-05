@@ -1,57 +1,52 @@
-# Testnet Deployment & Verification (v0.1.0)
-
-## Deployment
+# Testnet deployment
 
 | Field | Value |
 |---|---|
-| Network | Stellar testnet (`Test SDF Network ; September 2015`) |
-| Contract | `router` (the ONLY deployed contract; test adapter never deployed) |
-| Contract ID | `CC277AA6E6WZIQRA4N45TQ3O6VV5MUSDMRZCNHO43QENMYXV6E5OVHSP` |
-| Deployed at (UTC) | 2026-09-11T12:24:22Z |
-| Deploy tx | `3b4d13d4169e95859d810c50204ef509210c6eb80f98a5955b40c6bde2695b00` |
-| Deploy ledger | 4621174 (status SUCCESS) |
-| Init tx | `8afc0b9389d978e1e17efcbd06ac9e06d5cb1e572417f08ea063bdaeb3226dfa` |
-| Git commit | `1d399eb` (`feat: add StellarIQ deployment tooling`) |
-| Contract version | `0.1.0` |
-| WASM sha256 | `1a3d03c5775b1ac532559aa89a5e1a5d84c5b46a72d40e13b1b3071c97d1e750` |
-| Admin | `GCASCW5GJ3364OPCO4R57AXE3OHSBQOIHLFL5RFVWJIIAUQPAZGK42R4` (deployer identity) |
-| Deployer identity | `stellariq-deployer` (local `stellar keys`, friendbot-funded; key material never leaves `~/.config/stellar`) |
-| Configuration | unpaused, empty protocol registry (adapters registered per integration) |
+| Contract | `donations` 0.1.0 |
+| Contract id | `CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX` |
+| Explorer | https://stellar.expert/explorer/testnet/contract/CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX |
+| Deployed | 2026-10-08 |
+| Admin | `GBM6MLCWZJ3ZFNVUKNOIL5Q2TNWDERK6QA4AHQPYLVS27D4MBRQE7BJJ` |
+| Accepted token | native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
 
-NOTE: verify on [stellar.expert/testnet](https://stellar.expert/explorer/testnet)
-via the deploy-tx hash or contract ID - the contract ID + init event are the
-primary references.
+The machine readable record, including the WASM hash and source commit, is
+[`deployments/testnet-donations.json`](../deployments/testnet-donations.json).
 
-Canonical machine-readable record: `deployments/testnet-router.json`.
+## Deploying
 
-## Verification results (all live, 2026-09-11)
+```sh
+cp .env.example .env          # set STELLAR_SOURCE_ACCOUNT and ADMIN_ADDRESS
+./scripts/deploy.sh testnet   # build, deploy with constructor, record, verify
+```
 
-| Check | Method | Result |
-|---|---|---|
-| Contract exists | deploy tx SUCCESS @ ledger 4621174 | PASS |
-| Initialization correct | init tx emitted `Initialized(admin, version 1)` | PASS |
-| Admin correct | `get_admin()` == metadata admin | PASS |
-| Version correct | `version()` == `0.1.0` | PASS |
-| Not paused | `is_paused()` == `false` | PASS |
-| Pause circuit-breaker | `set_paused(true)` → `true` → `set_paused(false)` → `false`, with `PauseChanged` events | PASS |
-| Unknown protocol rejected | `get_protocol(no_such_protocol)` errors | PASS |
-| Invalid route fails safely | `swap` with empty path → `Error(Contract, #8)` = `EmptyPath` | PASS |
-| Expected methods callable | `version`, `get_admin`, `is_paused`, `set_paused`, `get_protocol` invoked live | PASS |
-| Events emitted live | `Initialized`, `PauseChanged` observed in tx meta | PASS |
+The script refuses mainnet unless called as
+`./scripts/deploy.sh mainnet --confirm-mainnet`. Secret keys stay in
+`stellar keys`; the script never reads or prints them.
 
-## Verification boundary (honest scope)
+## Verifying
 
-- Full multi-hop `swap` execution is proven by 52 unit tests against the exact
-  deployed WASM logic (same source, same `stellar contract build` profile),
-  including atomicity and delivery-verification cases.
-- A live testnet `swap` additionally requires a REGISTERED protocol adapter
-  backed by funded testnet liquidity. No production adapters exist yet (see
-  Remaining Work) - so no live swap was executed. The registry is empty by
-  design; any swap attempt today fails safely with `ProtocolNotFound`.
-- Interact read-only any time:
-  `stellar contract invoke --id CC277AA6E6WZIQRA4N45TQ3O6VV5MUSDMRZCNHO43QENMYXV6E5OVHSP --source-account <any-testnet-identity> --network testnet -- version`
+```sh
+STELLAR_SOURCE_ACCOUNT=<any identity> ./scripts/verify.sh testnet
+```
 
-## Indexer pointer (`stellariq-data`)
+All calls are simulated, so verification costs nothing and changes nothing.
+It checks the admin against the record, that donations are not paused, that
+the campaign counter reads, and that an unknown campaign id is rejected.
 
-Subscribe to contract `CC277AA6E6WZIQRA4N45TQ3O6VV5MUSDMRZCNHO43QENMYXV6E5OVHSP`
-on testnet. Event schemas: `docs/events.md`.
+Last run (2026-12-03):
+
+```
+==> admin_address() = GBM6MLCWZJ3ZFNVUKNOIL5Q2TNWDERK6QA4AHQPYLVS27D4MBRQE7BJJ
+==> is_paused() = false
+==> campaign_count() = 3
+==> unknown campaign correctly rejected
+==> VERIFY OK: CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX
+```
+
+## After a redeploy
+
+A new deployment gets a new contract id. Update, in this order:
+
+1. `deployments/testnet-donations.json` (written by the script)
+2. `DONATIONS_CONTRACT_ID` for the API and its indexer (`render.yaml` in `stellariq-app`)
+3. `NEXT_PUBLIC_DONATIONS_CONTRACT_ID` for the web app (Vercel project settings)
