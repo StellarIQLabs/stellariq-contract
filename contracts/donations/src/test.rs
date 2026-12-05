@@ -1,6 +1,7 @@
 use super::*;
+use soroban_sdk::Event as _;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
+    testutils::{Address as _, Events as _, Ledger},
     token::{StellarAssetClient, TokenClient},
     Address, Env, String,
 };
@@ -8,6 +9,7 @@ use soroban_sdk::{
 struct Fixture {
     env: Env,
     client: DonationsClient<'static>,
+    id: Address,
     admin: Address,
     charity: Address,
     donor: Address,
@@ -29,10 +31,12 @@ fn setup() -> Fixture {
 
     let id = env.register(Donations, (admin.clone(),));
     let client = DonationsClient::new(&env, &id);
+    client.allow_token(&token);
 
     Fixture {
         env,
         client,
+        id,
         admin,
         charity,
         donor,
@@ -202,4 +206,116 @@ fn pause_blocks_donations() {
             .try_donate(&f.donor, &id, &10, &String::from_str(&f.env, "")),
         Err(Ok(DonationError::Paused))
     );
+}
+
+// -- Token allowlist ------------------------------------------------------
+
+fn new_token(f: &Fixture) -> Address {
+    f.env
+        .register_stellar_asset_contract_v2(f.admin.clone())
+        .address()
+}
+
+fn create_with_token(f: &Fixture, token: &Address) -> Result<u32, DonationError> {
+    match f.client.try_create_campaign(
+        &f.admin,
+        &f.charity,
+        token,
+        &String::from_str(&f.env, "Clean water for Kano"),
+        &String::from_str(&f.env, ""),
+        &500_000,
+        &10_000,
+    ) {
+        Ok(Ok(id)) => Ok(id),
+        Err(Ok(e)) => Err(e),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+#[test]
+fn create_campaign_rejects_token_not_on_allowlist() {
+    let f = setup();
+    let other = new_token(&f);
+    assert!(!f.client.is_token_allowed(&other));
+    assert_eq!(
+        create_with_token(&f, &other),
+        Err(DonationError::TokenNotAllowed)
+    );
+    assert_eq!(f.client.campaign_count(), 0);
+}
+
+#[test]
+fn allow_token_enables_campaigns_and_emits_event() {
+    let f = setup();
+    let other = new_token(&f);
+
+    f.client.allow_token(&other);
+    let expected = TokenAllowed {
+        token: other.clone(),
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.id).events(),
+        [expected]
+    );
+
+    assert!(f.client.is_token_allowed(&other));
+    assert_eq!(create_with_token(&f, &other), Ok(1));
+}
+
+#[test]
+fn disallow_token_blocks_new_campaigns_only() {
+    let f = setup();
+    let existing = open_campaign(&f);
+
+    f.client.disallow_token(&f.token);
+    let expected = TokenDisallowed {
+        token: f.token.clone(),
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.id).events(),
+        [expected]
+    );
+
+    assert!(!f.client.is_token_allowed(&f.token));
+    assert_eq!(
+        create_with_token(&f, &f.token),
+        Err(DonationError::TokenNotAllowed)
+    );
+
+    // A campaign created before the change still accepts donations.
+    f.client
+        .donate(&f.donor, &existing, &1_000, &String::from_str(&f.env, ""));
+    assert_eq!(f.client.get_campaign(&existing).raised, 1_000);
+}
+
+#[test]
+fn allowlist_changes_require_admin_auth() {
+    let f = setup();
+    let other = new_token(&f);
+
+    f.client.allow_token(&other);
+    assert_eq!(f.env.auths()[0].0, f.admin);
+
+    f.client.disallow_token(&other);
+    assert_eq!(f.env.auths()[0].0, f.admin);
+}
+
+#[test]
+fn stranger_cannot_change_allowlist() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let id = env.register(Donations, (admin,));
+    let client = DonationsClient::new(&env, &id);
+
+    // No auth is mocked, so the admin signature is missing.
+    assert!(client.try_allow_token(&token).is_err());
+    assert!(client.try_disallow_token(&token).is_err());
+    assert!(!client.is_token_allowed(&token));
 }
