@@ -38,6 +38,7 @@ transparency.
 | `campaign_created` | `campaign_id` | creator, beneficiary, token, goal, deadline, version |
 | `donation_made` | `campaign_id`, `donor` | receipt_id, amount, raised, version |
 | `campaign_closed` | `campaign_id` | raised, version |
+| `goal_reached` | `campaign_id` | raised, goal, version (once, on the donation that meets the goal) |
 | `token_allowed` | `token` | version |
 | `token_disallowed` | `token` | version |
 
