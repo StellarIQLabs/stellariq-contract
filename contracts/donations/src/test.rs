@@ -383,3 +383,29 @@ fn goal_reached_fires_once_on_overshoot() {
     assert_eq!(goal_events(&f), 0);
     assert_eq!(f.client.get_campaign(&id).raised, 700_010);
 }
+
+// -- Error codes -------------------------------------------------------------
+
+#[test]
+fn error_codes_are_stable() {
+    // Apps map simulation errors by number. Changing any of these breaks them.
+    let expected = [
+        (DonationError::AlreadyInitialized, 1),
+        (DonationError::NotInitialized, 2),
+        (DonationError::Unauthorized, 3),
+        (DonationError::Paused, 4),
+        (DonationError::InvalidAmount, 5),
+        (DonationError::InvalidGoal, 6),
+        (DonationError::InvalidDeadline, 7),
+        (DonationError::CampaignNotFound, 8),
+        (DonationError::CampaignClosed, 9),
+        (DonationError::CampaignExpired, 10),
+        (DonationError::TextTooLong, 11),
+        (DonationError::ReceiptNotFound, 12),
+        (DonationError::SelfDonation, 13),
+        (DonationError::TokenNotAllowed, 14),
+    ];
+    for (error, code) in expected {
+        assert_eq!(error as u32, code, "{error:?} must stay #{code}");
+    }
+}

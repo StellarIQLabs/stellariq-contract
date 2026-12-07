@@ -25,6 +25,8 @@ pub const EVENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TITLE_LEN: u32 = 80;
 pub const MAX_TEXT_LEN: u32 = 280;
 
+/// Contract error codes. Clients match on the number (`Error(Contract, #N)`),
+/// so this list is append only: never renumber or reuse a value.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
