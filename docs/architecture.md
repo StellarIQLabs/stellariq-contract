@@ -61,12 +61,14 @@ before use. Issue #9 tracks keeping receipts and campaigns live.
 ```
 create_campaign ──► open ──► donate (repeat) ──► close_campaign ──► closed
                      │                                 ▲
-                     └──── deadline passes: donate fails with CampaignExpired
+                     └──── timestamp > deadline: donate fails with CampaignExpired
 ```
 
 - Only the creator or the admin can close a campaign.
 - Closing does not move funds, because the contract never held any.
-- After the deadline, `donate` fails but the campaign stays readable.
+- The deadline second is included: `donate` is accepted when the ledger
+   timestamp equals the deadline and fails with `CampaignExpired` only when
+   the timestamp is greater than the deadline. The campaign stays readable.
 
 ## 5. Errors
 
@@ -84,7 +86,7 @@ number, so existing values are never renumbered.
 | 7 | InvalidDeadline | `create_campaign` with a deadline not in the future |
 | 8 | CampaignNotFound | unknown campaign id |
 | 9 | CampaignClosed | `donate` or `close_campaign` on a closed campaign |
-| 10 | CampaignExpired | `donate` after the deadline |
+| 10 | CampaignExpired | `donate` when the ledger timestamp is greater than the deadline |
 | 11 | TextTooLong | empty or long title, long description or memo |
 | 12 | ReceiptNotFound | unknown receipt id |
 | 13 | SelfDonation | donor is the campaign beneficiary |

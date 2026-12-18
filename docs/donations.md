@@ -14,7 +14,9 @@ transparency.
    goal and a deadline. The token must be on the admin's allowlist, which
    starts with native XLM.
 2. A donor calls `donate`. The token moves from the donor **directly** to the
-   beneficiary inside the same transaction. The contract never holds funds.
+   beneficiary inside the same transaction. Donations are accepted at the
+   deadline timestamp itself; only timestamps strictly greater than the
+   deadline are rejected. The contract never holds funds.
 3. The contract updates the campaign totals, stores a `Receipt` and emits a
    `donation_made` event that the app and indexer read.
 
