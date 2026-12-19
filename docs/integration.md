@@ -44,7 +44,53 @@ read campaign  ─►  build donate tx  ─►  simulate (prepareTransaction)
    On `FAILED` no funds moved, because the transfer and the receipt are in the
    same invocation.
 
-## 3. Error handling
+## 3. Amounts, XLM and stroops
+
+Contract amounts are `i128` values in the token's smallest unit. For native
+XLM, that unit is the stroop: XLM has **7 decimal places**, so
+`1 XLM = 10,000,000 stroops`. Convert an XLM amount to stroops before creating
+the `amount` argument; do not send a human-readable XLM value directly.
+
+Use integer arithmetic (or parse the input as a decimal string) throughout.
+Floating-point numbers cannot represent many decimal fractions exactly, and
+large integers can exceed the exact-integer range of common floating-point
+types. A rounded conversion can therefore send a different amount than the
+user entered. In JavaScript, keep the result as a `BigInt` and pass its exact
+integer representation to the SDK's `i128` serializer—never convert it to a
+`Number`.
+
+For example, `12.3456789 XLM` is `123,456,789 stroops`:
+
+$$
+12 \times 10^7 + 3{,}456{,}789 = 123{,}456{,}789
+$$
+
+This string-based JavaScript conversion accepts up to 7 fractional digits,
+pads shorter fractions with zeros, and rejects malformed or over-precision
+input:
+
+```js
+function xlmToStroops(input) {
+   if (!/^\d+(?:\.\d{1,7})?$/.test(input)) {
+      throw new Error("Enter a non-negative XLM amount with at most 7 decimals");
+   }
+
+   const [whole, fraction = ""] = input.split(".");
+   const stroops = BigInt(whole) * 10_000_000n
+      + BigInt((fraction + "0000000").slice(0, 7));
+   const maxI128 = (1n << 127n) - 1n;
+   if (stroops > maxI128) throw new Error("Amount exceeds i128 range");
+   return stroops;
+}
+
+xlmToStroops("12.3456789"); // 123456789n
+```
+
+For a donation, also reject zero; the contract requires a positive amount.
+Apply the same smallest-unit conversion to other tokens using their own
+decimal precision—do not assume every token has 7 decimals.
+
+## 4. Error handling
 
 Contract errors come back as `Error(Contract, #N)`. Map them to messages the
 donor can act on:
@@ -63,7 +109,7 @@ A balance shortfall fails inside the token contract, not the donations
 contract, so it does not have a `DonationError` code. Issue #19 tracks a
 dedicated error for it.
 
-## 4. Reading data
+## 5. Reading data
 
 | Need | Call |
 |---|---|
@@ -77,7 +123,7 @@ For lists, history and statistics use the app API
 (`/v1/campaigns`, `/v1/campaigns/:id/donations`, `/v1/receipts/:id`), which is
 fed by the indexer. Contract reads are best for confirming one value.
 
-## 5. Checklist
+## 6. Checklist
 
 - Amounts are converted with integer math (no floats) before building the tx.
 - The network passphrase comes from `getNetwork()`, not a constant.
