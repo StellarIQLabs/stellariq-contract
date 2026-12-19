@@ -60,3 +60,10 @@ cp .env.example .env   # then set STELLAR_SOURCE_ACCOUNT + ADMIN_ADDRESS
 ```
 
 No secrets are ever committed. See `.env.example` and `docs/` before deploying.
+
+## Known limitations
+
+- Beneficiaries are not verified yet ([#5](https://github.com/StellarIQLabs/stellariq-contract/issues/5)).
+- The contract has no upgrade path ([#1](https://github.com/StellarIQLabs/stellariq-contract/issues/1)).
+- Campaigns and receipts can be archived after about 30 days of inactivity ([#9](https://github.com/StellarIQLabs/stellariq-contract/issues/9)).
+- The current deployment is testnet only ([#133](https://github.com/StellarIQLabs/stellariq-contract/issues/133)).
