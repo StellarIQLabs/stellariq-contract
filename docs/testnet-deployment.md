@@ -1,5 +1,8 @@
 # Testnet deployment
 
+For the full version, changelog, deployment, and application-config sequence,
+see the [contract release checklist](release.md).
+
 | Field | Value |
 |---|---|
 | Contract | `donations` 0.1.0 |
