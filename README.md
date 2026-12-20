@@ -70,3 +70,10 @@ No secrets are ever committed. See `.env.example` and `docs/` before deploying.
 - The contract has no upgrade path ([#1](https://github.com/StellarIQLabs/stellariq-contract/issues/1)).
 - Campaigns and receipts can be archived after about 30 days of inactivity ([#9](https://github.com/StellarIQLabs/stellariq-contract/issues/9)).
 - The current deployment is testnet only ([#133](https://github.com/StellarIQLabs/stellariq-contract/issues/133)).
+
+## Testing
+
+```sh
+cargo test --workspace
+./scripts/check-snapshots.sh   # fails on snapshots left behind by renamed or deleted tests
+```
