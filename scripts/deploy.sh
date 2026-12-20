@@ -53,6 +53,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 # --- 1. Validate environment -------------------------------------------------
 command -v stellar >/dev/null 2>&1 || fail "stellar CLI not found in PATH"
 command -v cargo >/dev/null 2>&1   || fail "cargo not found in PATH (needed for build)"
+command -v rustc >/dev/null 2>&1   || fail "rustc not found in PATH (its version is recorded in the deployment)"
 
 SOURCE="${STELLAR_SOURCE_ACCOUNT:-}"
 ADMIN="${ADMIN_ADDRESS:-}"
@@ -93,6 +94,11 @@ log "building contracts (stellar contract build)"
 [ -f "$WASM" ] || fail "expected wasm artifact missing: $WASM"
 WASM_HASH="$(sha256sum "$WASM" | cut -d' ' -f1)"
 log "wasm sha256=$WASM_HASH"
+
+# Tool versions that produced this WASM. rustc is read from the repo so it
+# matches the toolchain pinned by rust-toolchain.toml.
+RUSTC_VERSION="$(cd "$REPO_ROOT" && rustc --version)"
+STELLAR_CLI_VERSION="$(stellar --version 2>/dev/null | sed -n '1p')"
 
 # --- 5. Deploy and run the constructor -------------------------------------------
 log "deploying donations (admin=$ADMIN)"
@@ -137,6 +143,8 @@ cat > "$META" <<EOF
   "deployedAt": "$STAMP",
   "commit": "$COMMIT",$DIRTY_FIELD
   "version": "$VERSION",
+  "rustc": "$RUSTC_VERSION",
+  "stellarCli": "$STELLAR_CLI_VERSION",
   "admin": "$ADMIN",
   "acceptedToken": "$TOKEN",
   "deployerIdentity": "$SOURCE"

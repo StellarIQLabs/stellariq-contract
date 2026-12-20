@@ -15,6 +15,16 @@ see the [contract release checklist](release.md).
 The machine readable record, including the WASM hash and source commit, is
 [`deployments/testnet-donations.json`](../deployments/testnet-donations.json).
 
+It also records the tool versions that built and deployed the WASM, so the
+build can be reproduced:
+
+| Field | Value |
+|---|---|
+| `rustc` | Output of `rustc --version` in the repository, which is the toolchain pinned by `rust-toolchain.toml`. |
+| `stellarCli` | First line of `stellar --version`, the Stellar CLI used to build and deploy. |
+
+Records written before these fields were added do not contain them.
+
 ## Deploying
 
 ```sh
