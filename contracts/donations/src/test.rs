@@ -137,6 +137,33 @@ fn repeat_donor_counted_once() {
 }
 
 #[test]
+fn creator_can_donate_to_own_campaign() {
+    let f = setup();
+    let creator = Address::generate(&f.env);
+    StellarAssetClient::new(&f.env, &f.token).mint(&creator, &1_000);
+    let id = f.client.create_campaign(
+        &creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "School books"),
+        &String::from_str(&f.env, ""),
+        &500_000,
+        &10_000,
+    );
+
+    // Only the beneficiary is blocked from donating.
+    let memo = String::from_str(&f.env, "");
+    f.client.donate(&creator, &id, &1_000, &memo);
+
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.creator, creator);
+    assert_eq!(c.raised, 1_000);
+    assert_eq!(c.donor_count, 1);
+    assert_eq!(f.client.donor_total(&id, &creator), 1_000);
+    assert_eq!(TokenClient::new(&f.env, &f.token).balance(&f.charity), 1_000);
+}
+
+#[test]
 fn donate_rejects_bad_requests() {
     let f = setup();
     let id = open_campaign(&f);
