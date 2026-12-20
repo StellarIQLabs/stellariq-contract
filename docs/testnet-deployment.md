@@ -29,6 +29,14 @@ The script refuses mainnet unless called as
 STELLAR_SOURCE_ACCOUNT=<any identity> ./scripts/verify.sh testnet
 ```
 
+For monitoring or CI, add `--json` to get one JSON object on stdout with each
+check's name, value and result. All checks run even if one fails, and the exit
+code is still non-zero when any of them does.
+
+```sh
+STELLAR_SOURCE_ACCOUNT=<any identity> ./scripts/verify.sh testnet --json
+```
+
 All calls are simulated, so verification costs nothing and changes nothing.
 It checks the admin against the record, that donations are not paused, that
 the campaign counter reads, and that an unknown campaign id is rejected.
