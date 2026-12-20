@@ -5,6 +5,9 @@
 #   ./scripts/deploy.sh [testnet]            # default: testnet
 #   ./scripts/deploy.sh mainnet --confirm-mainnet
 #
+# Uncommitted changes abort the deploy, because the recorded commit would not
+# match the WASM. --allow-dirty overrides this and records "dirty": true.
+#
 # Only the donations contract is deployed. The admin is set by the
 # constructor in the same transaction as the deploy, so it cannot be
 # front-run.
@@ -24,6 +27,13 @@
 # keyring / config dir). They are never read, printed, or written by this
 # script, and never land in deployments/ metadata.
 set -euo pipefail
+
+ALLOW_DIRTY=0
+ARGS=()
+for arg in "$@"; do
+  if [ "$arg" = "--allow-dirty" ]; then ALLOW_DIRTY=1; else ARGS+=("$arg"); fi
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 NETWORK="${1:-testnet}"
 CONFIRM="${2:-}"
@@ -63,6 +73,16 @@ if ! stellar keys address "$SOURCE" >/dev/null 2>&1; then
   fail "identity '$SOURCE' not found. Create it first: stellar keys generate $SOURCE --network $NETWORK"
 fi
 log "network=$NETWORK source_identity=$SOURCE admin=$ADMIN"
+
+# Checked before the build so the build's own output cannot affect it.
+DIRTY=0
+CHANGES="$(git -C "$REPO_ROOT" status --porcelain)"
+if [ -n "$CHANGES" ]; then
+  [ "$ALLOW_DIRTY" = 1 ] || fail "uncommitted changes, commit or stash them first (or pass --allow-dirty):
+$CHANGES"
+  DIRTY=1
+  log "WARNING: deploying with uncommitted changes"
+fi
 
 # --- 4. Build ------------------------------------------------------------------
 log "building contracts (stellar contract build)"
@@ -104,6 +124,10 @@ COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 VERSION="$(grep '^version' "$REPO_ROOT/contracts/donations/Cargo.toml" | head -n 1 | cut -d'"' -f2)"
 STAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 META="$DEPLOYMENTS_DIR/$NETWORK-donations.json"
+DIRTY_FIELD=""
+if [ "$DIRTY" = 1 ]; then
+  DIRTY_FIELD=$'\n  "dirty": true,'
+fi
 cat > "$META" <<EOF
 {
   "network": "$NETWORK",
@@ -111,7 +135,7 @@ cat > "$META" <<EOF
   "contractId": "$CONTRACT_ID",
   "wasmSha256": "$WASM_HASH",
   "deployedAt": "$STAMP",
-  "commit": "$COMMIT",
+  "commit": "$COMMIT",$DIRTY_FIELD
   "version": "$VERSION",
   "admin": "$ADMIN",
   "acceptedToken": "$TOKEN",

@@ -26,6 +26,11 @@ The script refuses mainnet unless called as
 `./scripts/deploy.sh mainnet --confirm-mainnet`. Secret keys stay in
 `stellar keys`; the script never reads or prints them.
 
+`deploy.sh` stops if the working tree has uncommitted changes, so the commit in
+the deployment record matches the deployed WASM. A deploy rewrites
+`deployments/<network>-donations.json`, so commit it before deploying again.
+`--allow-dirty` skips the check and records `"dirty": true`.
+
 ## Verifying
 
 ```sh
