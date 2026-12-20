@@ -60,3 +60,10 @@ cp .env.example .env   # then set STELLAR_SOURCE_ACCOUNT + ADMIN_ADDRESS
 ```
 
 No secrets are ever committed. See `.env.example` and `docs/` before deploying.
+
+## Testing
+
+```sh
+cargo test --workspace
+./scripts/check-snapshots.sh   # fails on snapshots left behind by renamed or deleted tests
+```
