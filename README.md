@@ -53,6 +53,9 @@ cargo fmt --all
 stellar contract build
 cargo test
 
+# Or run every CI check before pushing (`make help` lists the targets)
+make check
+
 # 3. Deploy (testnet)
 cp .env.example .env   # then set STELLAR_SOURCE_ACCOUNT + ADMIN_ADDRESS
 ./scripts/deploy.sh testnet
