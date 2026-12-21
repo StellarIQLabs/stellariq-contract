@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StellarIQ deployment record",
+  "type": "object",
+  "required": [
+    "network",
+    "contract",
+    "contractId",
+    "wasmSha256",
+    "deployedAt",
+    "commit",
+    "version",
+    "admin",
+    "acceptedToken",
+    "deployerIdentity"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "network": {
+      "type": "string",
+      "enum": ["testnet", "mainnet"]
+    },
+    "contract": {
+      "type": "string",
+      "enum": ["donations"]
+    },
+    "contractId": {
+      "type": "string",
+      "pattern": "^C[A-Z2-7]{55}$"
+    },
+    "wasmSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "deployedAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "version": {
+      "type": "string"
+    },
+    "rustc": {
+      "type": "string"
+    },
+    "stellarCli": {
+      "type": "string"
+    },
+    "admin": {
+      "type": "string",
+      "pattern": "^G[A-Z2-7]{55}$"
+    },
+    "acceptedToken": {
+      "type": "string",
+      "pattern": "^C[A-Z2-7]{55}$"
+    },
+    "acceptedTokenNote": {
+      "type": "string"
+    },
+    "deployerIdentity": {
+      "type": "string"
+    },
+    "dirty": {
+      "type": "boolean"
+    }
+  }
+}

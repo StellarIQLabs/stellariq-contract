@@ -23,7 +23,7 @@ public on-chain receipt.
 
 ```
 contracts/donations/     # charity campaigns and donation receipts
-scripts/                 # deploy, verify, restore, bindings, check-wasm-size
+scripts/                 # deploy, verify, events, restore, bindings, and checks
 deployments/             # deployment record per network
 docs/                    # architecture, events, security, integration
 ```
@@ -41,6 +41,10 @@ events. The contract never depends on an off-chain service.
 | `soroban-sdk` | 27 (see `Cargo.toml`) |
 | Build target | `wasm32v1-none` (via `stellar contract build`, never bare `cargo build` for wasm) |
 | Network | testnet first; mainnet only with explicit confirmation |
+
+The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
+To update it, change `channel` to the exact stable release being adopted, then
+run the project checks and rebuild the WASM to confirm the new version works.
 
 ## Quickstart
 
@@ -77,6 +81,7 @@ No secrets are ever committed. See `.env.example` and `docs/` before deploying.
 ```sh
 cargo test --workspace
 ./scripts/check-snapshots.sh   # fails on snapshots left behind by renamed or deleted tests
+python3 scripts/check-deployments.py
 ```
 
 ### WASM size budget

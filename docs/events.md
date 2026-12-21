@@ -98,6 +98,18 @@ stellar events --network testnet \
   --start-ledger <recent ledger> --output pretty
 ```
 
+For a quick look at recent events from a deployment record, use:
+
+```sh
+./scripts/events.sh testnet
+./scripts/events.sh testnet 5000
+```
+
+The second argument is how many ledgers back to search; it defaults to 1000.
+The helper starts at the corresponding recent ledger and prints decoded events
+in the Stellar CLI's readable format, including the event name, campaign id,
+and amount fields. The CLI/server event limit may truncate very busy ranges.
+
 ## Schema history
 
 - v1 (2026-10-08): `campaign_created`, `donation_made`, `campaign_closed`.

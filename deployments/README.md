@@ -24,4 +24,16 @@ Each file in this directory is a JSON record for one deployed contract and netwo
 
 Run [deploy.sh](../scripts/deploy.sh) for the desired network to deploy and write its record. Review the generated JSON before committing it, and manually maintain optional annotations such as `acceptedTokenNote` if useful. Never add secret keys, seed phrases, `.env` contents, or other wallet secrets to these records; only public addresses and the non-secret CLI identity name belong here.
 
+## Validating records
+
+[`schema.json`](schema.json) defines the deployment-record fields.
+Validate every deployment record with the Python standard library:
+
+```sh
+python3 scripts/check-deployments.py
+```
+
+The validator checks all `<network>-<contract>.json` files in this directory
+against the schema without installing dependencies.
+
 The verification script selects the record as `<network>-donations.json` and currently reads `contractId` and `admin`. Downstream applications should treat `contractId` as the authoritative deployed contract address, and use the network and token details when configuring the matching environment. See the [integration guide](../docs/integration.md) and [testnet deployment guide](../docs/testnet-deployment.md) for usage and redeployment steps.
