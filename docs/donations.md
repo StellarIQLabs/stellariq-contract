@@ -57,6 +57,51 @@ STELLAR_SOURCE_ACCOUNT=<your stellar keys identity> \
 The script shows the ledger key and the contract it will restore, then asks
 for confirmation before it submits. The identity pays the fee.
 
+## Create a campaign from the CLI
+
+A campaign needs a beneficiary wallet, a token on the allowlist (native XLM is
+allowed from the start), a goal in the token's smallest unit and a deadline.
+This walkthrough uses two testnet identities: `me` opens the campaign and
+`charity` receives the donations. Testnet only.
+
+```sh
+ID=CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX
+XLM=CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+stellar keys generate me --network testnet --fund
+stellar keys generate charity --network testnet --fund
+
+# Deadline 30 days from now, as a Unix timestamp in seconds.
+DEADLINE=$(( $(date +%s) + 30 * 24 * 60 * 60 ))
+
+CAMPAIGN_ID=$(stellar contract invoke --id $ID --network testnet --source me -- \
+  create_campaign \
+  --creator $(stellar keys address me) \
+  --beneficiary $(stellar keys address charity) \
+  --token $XLM \
+  --title "Test campaign" \
+  --description "Testnet example, not a real fundraiser." \
+  --goal 1000000000 \
+  --deadline $DEADLINE)
+echo "campaign id: $CAMPAIGN_ID"
+
+# Read the campaign back. `open` should be true and `raised` should be 0.
+stellar contract invoke --id $ID --network testnet --source me --send=no -- \
+  get_campaign --id $CAMPAIGN_ID
+stellar contract invoke --id $ID --network testnet --source me --send=no -- \
+  campaign_count
+```
+
+`--goal 1000000000` is 100 XLM, because XLM has 7 decimal places. The title
+can be up to 80 bytes and the description up to 280 bytes. If the call fails,
+the error names the cause, for example `TokenNotAllowed` or `InvalidDeadline`.
+The [error codes](architecture.md#6-errors) list every value.
+
+When the campaign is finished, close it with the creator's identity:
+
+```sh
+./scripts/close.sh testnet me $CAMPAIGN_ID
+```
+
 ## Try it from the CLI
 
 ```sh

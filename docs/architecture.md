@@ -72,7 +72,40 @@ create_campaign ──► open ──► donate (repeat) ──► close_campaig
    timestamp equals the deadline and fails with `CampaignExpired` only when
    the timestamp is greater than the deadline. The campaign stays readable.
 
-## 5. Errors
+## 5. Donation sequence
+
+A donation is one Soroban transaction. The sequence below shows who signs,
+what the contract checks, where the tokens go and what gets recorded.
+
+```mermaid
+sequenceDiagram
+    actor Donor
+    participant Wallet as Donor wallet
+    participant C as donations contract
+    participant T as Token contract (SEP-41)
+    actor B as Beneficiary
+    participant I as Indexer
+
+    Donor->>Wallet: choose campaign, amount and memo
+    Wallet->>Wallet: sign the donor authorization
+    Wallet->>C: donate(donor, campaign_id, amount, memo)
+    Note over C: Checks: not paused, amount is positive, memo length, campaign open, not past deadline, donor is not the beneficiary
+    C->>C: donor.require_auth()
+    C->>T: transfer(donor, beneficiary, amount)
+    T->>B: amount credited to beneficiary
+    Note over C,T: The donor authorization covers this transfer, so the funds never pass through the contract
+    C->>C: update campaign totals and donor total
+    C->>C: store Receipt(receipt_id)
+    C-->>C: publish donation_made
+    opt total reaches the goal for the first time
+        C-->>C: publish goal_reached
+    end
+    C-->>Wallet: receipt_id
+    Note over Wallet,C: Any failed check or transfer reverts the whole transaction: no transfer, no receipt, no event
+    I->>C: read events and receipts
+```
+
+## 6. Errors
 
 `DonationError` values are part of the public interface. Clients match on the
 number, so existing values are never renumbered.
@@ -94,7 +127,7 @@ number, so existing values are never renumbered.
 | 13 | SelfDonation | donor is the campaign beneficiary |
 | 14 | TokenNotAllowed | `create_campaign` with a token not on the allowlist |
 
-## 6. Related documents
+## 7. Related documents
 
 - [`donations.md`](donations.md): entry points and a CLI walkthrough
 - [`events.md`](events.md): event layout for indexers
