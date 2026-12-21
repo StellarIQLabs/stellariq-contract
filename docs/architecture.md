@@ -51,12 +51,15 @@ invoke`.
 | `DonorTotal(campaign, donor)` | persistent | `i128` | used to count unique donors |
 | `AllowedToken(token)` | persistent | `bool` | tokens new campaigns may use |
 
-TTL: instance storage and every persistent entry written by the contract are
-extended to about 30 days (518,400 ledgers) when touched. Entries that are not
-touched for longer than that are archived by the network and must be restored
-before use. Issue #9 tracks keeping receipts and campaigns live. To restore
-one entry, use [`scripts/restore.sh`](../scripts/restore.sh), which builds the
-ledger key and asks for confirmation before it submits.
+TTL: the contract asks the network to extend instance storage and every
+persistent entry it touches to 30 days (518,400 ledgers) when less than one
+day (17,280 ledgers) remains. Newly written entries start at the network's
+minimum persistent TTL, which can differ by network. Entries that are not
+touched before their TTL expires are archived and must be restored before
+use. Issue #9 tracks keeping receipts and campaigns live. To restore one
+entry, use [`scripts/restore.sh`](../scripts/restore.sh), which builds the
+ledger key and asks for confirmation before it submits. See
+[`costs.md`](costs.md) for the current testnet TTL and rent estimates.
 
 ## 4. Campaign lifecycle
 
