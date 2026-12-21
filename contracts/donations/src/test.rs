@@ -160,7 +160,10 @@ fn creator_can_donate_to_own_campaign() {
     assert_eq!(c.raised, 1_000);
     assert_eq!(c.donor_count, 1);
     assert_eq!(f.client.donor_total(&id, &creator), 1_000);
-    assert_eq!(TokenClient::new(&f.env, &f.token).balance(&f.charity), 1_000);
+    assert_eq!(
+        TokenClient::new(&f.env, &f.token).balance(&f.charity),
+        1_000
+    );
 }
 
 #[test]
@@ -435,4 +438,71 @@ fn error_codes_are_stable() {
     for (error, code) in expected {
         assert_eq!(error as u32, code, "{error:?} must stay #{code}");
     }
+}
+
+#[test]
+fn empty_memo_is_accepted_and_stored() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let memo = String::from_str(&f.env, "");
+    let receipt = f.client.donate(&f.donor, &id, &1_000, &memo);
+
+    let r = f.client.get_receipt(&receipt);
+    assert_eq!(r.memo, memo);
+    assert_eq!(r.amount, 1_000);
+}
+
+#[test]
+fn empty_description_is_accepted() {
+    let f = setup();
+    let id = f.client.create_campaign(
+        &f.admin,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "No description campaign"),
+        &String::from_str(&f.env, ""),
+        &500_000,
+        &10_000,
+    );
+
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.description, String::from_str(&f.env, ""));
+    assert!(c.open);
+}
+
+#[test]
+fn fresh_contract_starts_with_zero_counts() {
+    let f = setup();
+    assert_eq!(f.client.campaign_count(), 0);
+    assert_eq!(f.client.receipt_count(), 0);
+    assert!(!f.client.is_paused());
+}
+
+#[soroban_sdk::contract]
+struct DonorContract;
+
+#[soroban_sdk::contractimpl]
+impl DonorContract {}
+
+#[test]
+fn contract_account_can_donate() {
+    let f = setup();
+    let donor_contract = f.env.register(DonorContract, ());
+    StellarAssetClient::new(&f.env, &f.token).mint(&donor_contract, &5_000);
+
+    let id = open_campaign(&f);
+    let receipt = f.client.donate(
+        &donor_contract,
+        &id,
+        &2_000,
+        &String::from_str(&f.env, "from contract"),
+    );
+
+    let r = f.client.get_receipt(&receipt);
+    assert_eq!(r.donor, donor_contract);
+    assert_eq!(r.amount, 2_000);
+    assert_eq!(
+        TokenClient::new(&f.env, &f.token).balance(&f.charity),
+        2_000
+    );
 }
