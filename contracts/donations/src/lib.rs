@@ -166,6 +166,23 @@ impl Donations {
     // -- Lifecycle --------------------------------------------------------
 
     /// Runs once at deploy time, so the admin can never be front-run.
+    ///
+    /// Stores the admin, starts with donations unpaused and no campaigns or
+    /// receipts.
+    ///
+    /// # Arguments
+    /// * `admin` - address that can pause the contract, close any campaign and
+    ///   change the token allowlist.
+    ///
+    /// # Auth
+    /// None. It runs inside the deploy transaction, so it cannot be called
+    /// again by anyone else.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
     pub fn __constructor(env: Env, admin: Address) {
         let s = env.storage().instance();
         s.set(&DataKey::Admin, &admin);
@@ -175,17 +192,50 @@ impl Donations {
         s.extend_ttl(TTL_THRESHOLD, TTL_EXTEND);
     }
 
+    /// Returns the admin address set by the constructor.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// * `NotInitialized` if the constructor has not run.
+    ///
+    /// # Events
+    /// None.
     pub fn admin_address(env: Env) -> Result<Address, DonationError> {
         Self::admin(&env)
     }
 
-    /// Emergency stop for new campaigns and donations. Admin only.
+    /// Emergency stop for new campaigns and donations.
+    ///
+    /// # Arguments
+    /// * `paused` - `true` blocks new campaigns and donations, `false` lifts
+    ///   the stop. Campaigns that are already open are not closed.
+    ///
+    /// # Auth
+    /// The admin must sign.
+    ///
+    /// # Errors
+    /// * `NotInitialized` if the constructor has not run.
+    ///
+    /// # Events
+    /// None.
     pub fn set_paused(env: Env, paused: bool) -> Result<(), DonationError> {
         Self::admin(&env)?.require_auth();
         env.storage().instance().set(&DataKey::Paused, &paused);
         Ok(())
     }
 
+    /// Returns `true` while new campaigns and donations are blocked.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
     pub fn is_paused(env: Env) -> bool {
         env.storage()
             .instance()
@@ -195,10 +245,22 @@ impl Donations {
 
     // -- Token allowlist --------------------------------------------------
 
-    /// Let new campaigns accept `token`. Admin only.
+    /// Let new campaigns accept `token`.
     ///
     /// Campaign totals trust the token's `transfer`, so only tokens the admin
     /// has reviewed (for example the native XLM SAC) may be used.
+    ///
+    /// # Arguments
+    /// * `token` - address of a SEP-41 token contract.
+    ///
+    /// # Auth
+    /// The admin must sign.
+    ///
+    /// # Errors
+    /// * `NotInitialized` if the constructor has not run.
+    ///
+    /// # Events
+    /// * `token_allowed`, with `token` as its topic.
     pub fn allow_token(env: Env, token: Address) -> Result<(), DonationError> {
         Self::admin(&env)?.require_auth();
         let key = DataKey::AllowedToken(token.clone());
@@ -214,8 +276,20 @@ impl Donations {
         Ok(())
     }
 
-    /// Stop new campaigns from using `token`. Admin only. Campaigns that
-    /// already use it keep accepting donations until they close or expire.
+    /// Stop new campaigns from using `token`. Campaigns that already use it
+    /// keep accepting donations until they close or expire.
+    ///
+    /// # Arguments
+    /// * `token` - address of the token to remove from the allowlist.
+    ///
+    /// # Auth
+    /// The admin must sign.
+    ///
+    /// # Errors
+    /// * `NotInitialized` if the constructor has not run.
+    ///
+    /// # Events
+    /// * `token_disallowed`, with `token` as its topic.
     pub fn disallow_token(env: Env, token: Address) -> Result<(), DonationError> {
         Self::admin(&env)?.require_auth();
         env.storage()
@@ -229,6 +303,19 @@ impl Donations {
         Ok(())
     }
 
+    /// Returns `true` if new campaigns may use `token`.
+    ///
+    /// # Arguments
+    /// * `token` - address of the token to check.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
     pub fn is_token_allowed(env: Env, token: Address) -> bool {
         env.storage()
             .persistent()
@@ -238,6 +325,33 @@ impl Donations {
 
     // -- Campaigns --------------------------------------------------------
 
+    /// Opens a campaign and returns its id. Ids start at 1 and never repeat.
+    ///
+    /// # Arguments
+    /// * `creator` - account that opens the campaign. It can later close it.
+    /// * `beneficiary` - wallet that receives every donation directly.
+    /// * `token` - SEP-41 token the campaign accepts. It must be on the
+    ///   allowlist.
+    /// * `title` - 1 to 80 bytes.
+    /// * `description` - up to 280 bytes. It may be empty.
+    /// * `goal` - target in the token's smallest unit. Must be greater than 0.
+    /// * `deadline` - Unix timestamp in seconds. Must be later than the
+    ///   current ledger time.
+    ///
+    /// # Auth
+    /// The creator must sign.
+    ///
+    /// # Errors
+    /// * `NotInitialized` if the constructor has not run.
+    /// * `Paused` while donations are paused.
+    /// * `InvalidGoal` if `goal` is 0 or negative.
+    /// * `InvalidDeadline` if `deadline` is not in the future.
+    /// * `TextTooLong` if the title is empty or too long, or the description
+    ///   is too long.
+    /// * `TokenNotAllowed` if `token` is not on the allowlist.
+    ///
+    /// # Events
+    /// * `campaign_created`, with the campaign id as its topic.
     #[allow(clippy::too_many_arguments)]
     pub fn create_campaign(
         env: Env,
@@ -301,6 +415,24 @@ impl Donations {
     }
 
     /// Stop accepting donations. The campaign creator or the admin may close.
+    /// Closing moves no funds, because the contract never holds any.
+    ///
+    /// # Arguments
+    /// * `caller` - account closing the campaign. Must be the creator or the
+    ///   admin.
+    /// * `id` - campaign id.
+    ///
+    /// # Auth
+    /// `caller` must sign.
+    ///
+    /// # Errors
+    /// * `CampaignNotFound` if no campaign has `id`.
+    /// * `Unauthorized` if `caller` is neither the creator nor the admin.
+    /// * `CampaignClosed` if the campaign is already closed.
+    /// * `NotInitialized` if the constructor has not run.
+    ///
+    /// # Events
+    /// * `campaign_closed`, with the campaign id as its topic.
     pub fn close_campaign(env: Env, caller: Address, id: u32) -> Result<(), DonationError> {
         caller.require_auth();
         let mut c = Self::get_campaign(env.clone(), id)?;
@@ -321,6 +453,19 @@ impl Donations {
         Ok(())
     }
 
+    /// Returns a campaign. Reading it extends the entry's storage lifetime.
+    ///
+    /// # Arguments
+    /// * `id` - campaign id.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// * `CampaignNotFound` if no campaign has `id`.
+    ///
+    /// # Events
+    /// None.
     pub fn get_campaign(env: Env, id: u32) -> Result<Campaign, DonationError> {
         let key = DataKey::Campaign(id);
         let c: Campaign = env
@@ -334,6 +479,16 @@ impl Donations {
         Ok(c)
     }
 
+    /// Returns how many campaigns exist. This is also the id of the latest one.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
     pub fn campaign_count(env: Env) -> u32 {
         env.storage()
             .instance()
@@ -345,6 +500,39 @@ impl Donations {
 
     /// Give `amount` of the campaign token. Funds go directly from `donor`
     /// to the campaign beneficiary; the contract keeps only the receipt.
+    ///
+    /// # Arguments
+    /// * `donor` - account giving the funds. Must not be the beneficiary.
+    /// * `campaign_id` - id of the campaign to give to.
+    /// * `amount` - amount in the token's smallest unit. Must be greater
+    ///   than 0.
+    /// * `memo` - up to 280 bytes. It may be empty.
+    ///
+    /// # Auth
+    /// `donor` must sign. The token transfer also needs the donor's
+    /// authorization.
+    ///
+    /// # Errors
+    /// * `NotInitialized` if the constructor has not run.
+    /// * `Paused` while donations are paused.
+    /// * `InvalidAmount` if `amount` is 0 or negative, or the campaign total
+    ///   would overflow.
+    /// * `TextTooLong` if `memo` is too long.
+    /// * `CampaignNotFound` if no campaign has `campaign_id`.
+    /// * `CampaignClosed` if the campaign is closed.
+    /// * `CampaignExpired` if the ledger time is later than the deadline.
+    /// * `SelfDonation` if `donor` is the beneficiary.
+    ///
+    /// If the token transfer fails, for example because the donor's balance
+    /// is too low, the call fails and nothing is stored.
+    ///
+    /// # Events
+    /// * `donation_made`, with the campaign id and donor as topics.
+    /// * `goal_reached`, with the campaign id as its topic. Published only by
+    ///   the donation that takes the total from below the goal to at or above
+    ///   it.
+    ///
+    /// Returns the receipt id.
     pub fn donate(
         env: Env,
         donor: Address,
@@ -431,6 +619,19 @@ impl Donations {
         Ok(receipt_id)
     }
 
+    /// Returns a receipt by id.
+    ///
+    /// # Arguments
+    /// * `id` - receipt id.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// * `ReceiptNotFound` if no receipt has `id`.
+    ///
+    /// # Events
+    /// None.
     pub fn get_receipt(env: Env, id: u64) -> Result<Receipt, DonationError> {
         env.storage()
             .persistent()
@@ -438,6 +639,16 @@ impl Donations {
             .ok_or(DonationError::ReceiptNotFound)
     }
 
+    /// Returns how many receipts exist. This is also the id of the latest one.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
     pub fn receipt_count(env: Env) -> u64 {
         env.storage()
             .instance()
@@ -445,6 +656,21 @@ impl Donations {
             .unwrap_or(0)
     }
 
+    /// Returns the total `donor` has given to a campaign, or 0 if they have
+    /// given nothing.
+    ///
+    /// # Arguments
+    /// * `campaign_id` - campaign id.
+    /// * `donor` - donor address.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
     pub fn donor_total(env: Env, campaign_id: u32, donor: Address) -> i128 {
         env.storage()
             .persistent()
