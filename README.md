@@ -17,12 +17,13 @@ public on-chain receipt.
 - App integration: [`docs/integration.md`](docs/integration.md)
 - Security review: [`docs/security-review.md`](docs/security-review.md)
 - Testnet deployment: [`docs/testnet-deployment.md`](docs/testnet-deployment.md)
+- TypeScript bindings: [`bindings/ts`](bindings/ts/README.md) (generated, not committed)
 
 ## Layout
 
 ```
 contracts/donations/     # charity campaigns and donation receipts
-scripts/                 # deploy.sh and verify.sh
+scripts/                 # deploy.sh, verify.sh and bindings.sh
 deployments/             # deployment record per network
 docs/                    # architecture, events, security, integration
 ```

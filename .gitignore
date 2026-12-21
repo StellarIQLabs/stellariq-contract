@@ -22,6 +22,10 @@ secret-*.json
 deployments/*secret*
 deployments/*key*
 
+# Generated TypeScript bindings (scripts/bindings.sh); only the README is tracked
+/bindings/ts/*
+!/bindings/ts/README.md
+
 # Editors / OS
 .idea/
 .vscode/
