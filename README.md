@@ -17,12 +17,13 @@ public on-chain receipt.
 - App integration: [`docs/integration.md`](docs/integration.md)
 - Security review: [`docs/security-review.md`](docs/security-review.md)
 - Testnet deployment: [`docs/testnet-deployment.md`](docs/testnet-deployment.md)
+- TypeScript bindings: [`bindings/ts`](bindings/ts/README.md) (generated, not committed)
 
 ## Layout
 
 ```
 contracts/donations/     # charity campaigns and donation receipts
-scripts/                 # deploy.sh and verify.sh
+scripts/                 # deploy, verify, restore, bindings, check-wasm-size
 deployments/             # deployment record per network
 docs/                    # architecture, events, security, integration
 ```
@@ -77,3 +78,12 @@ No secrets are ever committed. See `.env.example` and `docs/` before deploying.
 cargo test --workspace
 ./scripts/check-snapshots.sh   # fails on snapshots left behind by renamed or deleted tests
 ```
+
+### WASM size budget
+
+`./scripts/check-wasm-size.sh` prints the size of the release WASM and fails
+when it is over budget. Run it after `stellar contract build`. The budget is
+the `MAX_WASM_KIB` variable at the top of
+[`scripts/check-wasm-size.sh`](scripts/check-wasm-size.sh), currently
+**24 KiB** (1 KiB = 1024 bytes). Raise it only with a reason recorded in the
+pull request.
