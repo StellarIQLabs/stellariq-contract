@@ -212,6 +212,31 @@ fn closed_campaign_rejects_donations() {
 }
 
 #[test]
+fn close_twice_emits_single_campaign_closed_event() {
+    let f = setup();
+    let id = open_campaign(&f);
+    f.client.close_campaign(&f.admin, &id);
+    assert_eq!(
+        f.client.try_close_campaign(&f.admin, &id),
+        Err(Ok(DonationError::CampaignClosed))
+    );
+
+    let closed_topic = soroban_sdk::xdr::ScVal::Symbol("campaign_closed".try_into().unwrap());
+    let count = f
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&f.id)
+        .events()
+        .iter()
+        .filter(|e| match &e.body {
+            soroban_sdk::xdr::ContractEventBody::V0(v0) => v0.topics.first() == Some(&closed_topic),
+        })
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[test]
 fn stranger_cannot_close_campaign() {
     let f = setup();
     let id = open_campaign(&f);
