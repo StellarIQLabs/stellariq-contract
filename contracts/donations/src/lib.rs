@@ -31,19 +31,33 @@ pub const MAX_TEXT_LEN: u32 = 280;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum DonationError {
+    /// Reserved.
     AlreadyInitialized = 1,
+    /// Returned when the constructor has not run.
     NotInitialized = 2,
+    /// Returned when `close_campaign` is called by someone other than the creator or admin.
     Unauthorized = 3,
+    /// Returned by `create_campaign` or `donate` while the contract is paused.
     Paused = 4,
+    /// Returned by `donate` for a non-positive amount or if the raised total would overflow.
     InvalidAmount = 5,
+    /// Returned by `create_campaign` when the goal is not positive.
     InvalidGoal = 6,
+    /// Returned by `create_campaign` when the deadline is not in the future.
     InvalidDeadline = 7,
+    /// Returned when a campaign id is unknown.
     CampaignNotFound = 8,
+    /// Returned by `donate` or `close_campaign` for a closed campaign.
     CampaignClosed = 9,
+    /// Returned by `donate` when the ledger timestamp is past the deadline.
     CampaignExpired = 10,
+    /// Returned for an empty or overlong title, overlong description, or overlong memo.
     TextTooLong = 11,
+    /// Returned when a receipt id is unknown.
     ReceiptNotFound = 12,
+    /// Returned by `donate` when the donor is the campaign beneficiary.
     SelfDonation = 13,
+    /// Returned by `create_campaign` when the token is not on the allowlist.
     TokenNotAllowed = 14,
 }
 

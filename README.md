@@ -1,5 +1,7 @@
 # StellarIQ Contracts
 
+[![CI](https://github.com/StellarIQLabs/stellariq-contract/actions/workflows/ci.yml/badge.svg)](https://github.com/StellarIQLabs/stellariq-contract/actions/workflows/ci.yml)
+
 Soroban smart contract for **StellarIQ Give**: transparent charity
 donations on Stellar. Donations go straight from the donor's wallet to the
 charity's wallet, the contract never holds funds, and every donation leaves a
@@ -7,13 +9,20 @@ public on-chain receipt.
 
 **Live demo:** https://stellariq-web.vercel.app (testnet) | **API:** https://stellariq-api-p1hz.onrender.com/docs
 
-| Contract | Purpose | Testnet |
-|---|---|---|
-| `donations` | Charity campaigns, direct-to-beneficiary donations, receipts | [`CBCHKIDR...F2KX`](https://stellar.expert/explorer/testnet/contract/CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX) |
+## At a glance
+
+| Area | Details |
+|---|---|
+| Entry points | `create_campaign`, `donate`, `close_campaign`; admin controls: `set_paused`, `allow_token`, `disallow_token` |
+| Events | `campaign_created`, `donation_made`, `campaign_closed`, `goal_reached`, `token_allowed`, `token_disallowed` |
+| Errors | `DonationError` codes 1-14 ([reference](docs/architecture.md#6-errors)) |
+| Live testnet contract | [`CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX`](https://stellar.expert/explorer/testnet/contract/CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX) |
 
 - Donations: [`docs/donations.md`](docs/donations.md)
 - Events: [`docs/events.md`](docs/events.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
+- FAQ: [`docs/faq.md`](docs/faq.md)
+- Storage and fee costs: [`docs/costs.md`](docs/costs.md)
 - App integration: [`docs/integration.md`](docs/integration.md)
 - Security review: [`docs/security-review.md`](docs/security-review.md)
 - Testnet deployment: [`docs/testnet-deployment.md`](docs/testnet-deployment.md)
