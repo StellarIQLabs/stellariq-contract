@@ -44,6 +44,19 @@ transparency.
 | `token_allowed` | `token` | version |
 | `token_disallowed` | `token` | version |
 
+## Restoring archived campaigns and receipts
+
+Campaigns and receipts that go untouched for about 30 days are archived, and
+reads of them fail until they are restored. Restore one with:
+
+```sh
+STELLAR_SOURCE_ACCOUNT=<your stellar keys identity> \
+  ./scripts/restore.sh testnet campaign 1     # or: receipt 1
+```
+
+The script shows the ledger key and the contract it will restore, then asks
+for confirmation before it submits. The identity pays the fee.
+
 ## Try it from the CLI
 
 ```sh

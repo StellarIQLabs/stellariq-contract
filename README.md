@@ -23,7 +23,7 @@ public on-chain receipt.
 
 ```
 contracts/donations/     # charity campaigns and donation receipts
-scripts/                 # deploy.sh, verify.sh, bindings.sh, check-wasm-size.sh
+scripts/                 # deploy, verify, restore, bindings, check-wasm-size
 deployments/             # deployment record per network
 docs/                    # architecture, events, security, integration
 ```

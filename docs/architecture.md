@@ -54,7 +54,9 @@ invoke`.
 TTL: instance storage and every persistent entry written by the contract are
 extended to about 30 days (518,400 ledgers) when touched. Entries that are not
 touched for longer than that are archived by the network and must be restored
-before use. Issue #9 tracks keeping receipts and campaigns live.
+before use. Issue #9 tracks keeping receipts and campaigns live. To restore
+one entry, use [`scripts/restore.sh`](../scripts/restore.sh), which builds the
+ledger key and asks for confirmation before it submits.
 
 ## 4. Campaign lifecycle
 
