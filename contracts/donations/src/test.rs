@@ -160,7 +160,10 @@ fn creator_can_donate_to_own_campaign() {
     assert_eq!(c.raised, 1_000);
     assert_eq!(c.donor_count, 1);
     assert_eq!(f.client.donor_total(&id, &creator), 1_000);
-    assert_eq!(TokenClient::new(&f.env, &f.token).balance(&f.charity), 1_000);
+    assert_eq!(
+        TokenClient::new(&f.env, &f.token).balance(&f.charity),
+        1_000
+    );
 }
 
 #[test]
