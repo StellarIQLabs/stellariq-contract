@@ -1,7 +1,9 @@
 use super::*;
 use soroban_sdk::Event as _;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{
+        storage::Instance as _, storage::Persistent as _, Address as _, Events as _, Ledger,
+    },
     token::{StellarAssetClient, TokenClient},
     Address, Env, String,
 };
@@ -505,4 +507,48 @@ fn contract_account_can_donate() {
         TokenClient::new(&f.env, &f.token).balance(&f.charity),
         2_000
     );
+}
+
+// -- Storage TTL -------------------------------------------------------------
+
+#[test]
+fn donate_extends_persistent_entry_ttls() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let receipt = f
+        .client
+        .donate(&f.donor, &id, &1_000, &String::from_str(&f.env, ""));
+
+    f.env.as_contract(&f.id, || {
+        let storage = f.env.storage().persistent();
+        assert!(
+            storage.get_ttl(&DataKey::Campaign(id)) >= TTL_EXTEND,
+            "campaign TTL must be extended to at least {TTL_EXTEND}"
+        );
+        assert!(
+            storage.get_ttl(&DataKey::Receipt(receipt)) >= TTL_EXTEND,
+            "receipt TTL must be extended to at least {TTL_EXTEND}"
+        );
+        assert!(
+            storage.get_ttl(&DataKey::DonorTotal(id, f.donor.clone())) >= TTL_EXTEND,
+            "donor total TTL must be extended to at least {TTL_EXTEND}"
+        );
+    });
+}
+
+#[test]
+fn create_campaign_extends_instance_ttl() {
+    let f = setup();
+    // Advance past the constructor's TTL threshold so the extension triggers.
+    f.env.ledger().set_sequence_number(505_000);
+    let id = open_campaign(&f);
+    assert_eq!(id, 1);
+
+    f.env.as_contract(&f.id, || {
+        let ttl = f.env.storage().instance().get_ttl();
+        assert!(
+            ttl >= TTL_EXTEND,
+            "instance TTL must be extended to at least {TTL_EXTEND}, got {ttl}"
+        );
+    });
 }
