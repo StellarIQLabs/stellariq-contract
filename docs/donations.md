@@ -27,11 +27,13 @@ transparency.
 | `__constructor(admin)` | deployer | runs once at deploy |
 | `create_campaign(creator, beneficiary, token, title, description, goal, deadline)` | creator | returns campaign id |
 | `donate(donor, campaign_id, amount, memo)` | donor | returns receipt id |
+| `donate_many(donor, gifts, memo)` | donor | 1 to 5 `(campaign_id, amount)` gifts, all or nothing; returns receipt ids |
 | `close_campaign(caller, id)` | creator or admin | stops new donations |
 | `set_paused(paused)` | admin | emergency stop |
 | `allow_token(token)` | admin | lets new campaigns use `token` |
 | `disallow_token(token)` | admin | blocks new campaigns with `token`; existing ones are unaffected |
 | `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
+| `campaign_totals(ids)` | none | read only; `(id, raised, donor_count, open)` for up to 50 ids, unknown ids skipped |
 
 ## Events
 

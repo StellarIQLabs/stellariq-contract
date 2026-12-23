@@ -34,8 +34,10 @@ invoke`.
    receipt to the transaction on Stellar Expert.
 3. **Admin is set at deploy time.** `__constructor(admin)` runs inside the
    deploy transaction, so no one can initialize the contract first.
-4. **Small surface.** There are three write paths (`create_campaign`,
-   `donate`, `close_campaign`) plus the admin pause. Each new one is a new
+4. **Small surface.** There are four write paths (`create_campaign`,
+   `donate`, `donate_many`, `close_campaign`) plus the admin pause.
+   `donate_many` runs the same per-gift code as `donate`, so it adds no new
+   accounting rules. Each new one is a new
    thing to audit, so features are added only when the app needs them.
 
 ## 3. Storage
@@ -129,6 +131,8 @@ number, so existing values are never renumbered.
 | 12 | ReceiptNotFound | unknown receipt id |
 | 13 | SelfDonation | donor is the campaign beneficiary |
 | 14 | TokenNotAllowed | `create_campaign` with a token not on the allowlist |
+| 15 | InvalidText | a control character in a title, description (newline allowed) or memo |
+| 16 | InvalidBatchSize | `donate_many` with 0 or more than 5 gifts, `campaign_totals` with more than 50 ids |
 
 ## 7. Related documents
 
