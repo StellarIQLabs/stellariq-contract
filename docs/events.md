@@ -81,6 +81,33 @@ published at most once per campaign.
 
 Published when the admin changes which tokens new campaigns may use.
 
+## `campaign_uri_set`
+
+| Part | Field | Type |
+|---|---|---|
+| topic 0 | `"campaign_uri_set"` | Symbol |
+| topic 1 | `campaign_id` | u32 |
+| data | `uri` | String (up to 200 bytes) |
+| data | `version` | u32 |
+
+Published when the campaign creator stores or replaces the metadata URI via
+`set_campaign_uri`. The URI typically points to an image or a JSON document
+with the campaign's full story. The contract does not validate the content.
+
+## `creator_transferred`
+
+| Part | Field | Type |
+|---|---|---|
+| topic 0 | `"creator_transferred"` | Symbol |
+| topic 1 | `campaign_id` | u32 |
+| data | `old_creator` | Address |
+| data | `new_creator` | Address |
+| data | `version` | u32 |
+
+Published when a two-step creator transfer completes, i.e. when the proposed
+address calls `accept_creator`. The proposal step (`propose_creator`) does not
+emit an event.
+
 ## Indexing rules
 
 1. Subscribe to the contract id in `deployments/<network>-donations.json`.
@@ -114,3 +141,4 @@ and amount fields. The CLI/server event limit may truncate very busy ranges.
 
 - v1 (2026-10-08): `campaign_created`, `donation_made`, `campaign_closed`.
 - v1, additive: `token_allowed`, `token_disallowed`, `goal_reached`.
+- v1, additive: `campaign_uri_set`, `creator_transferred`.

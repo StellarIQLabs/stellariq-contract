@@ -435,6 +435,7 @@ fn error_codes_are_stable() {
         (DonationError::SelfDonation, 13),
         (DonationError::TokenNotAllowed, 14),
         (DonationError::BeneficiaryIsToken, 15),
+        (DonationError::Overflow, 16),
     ];
     for (error, code) in expected {
         assert_eq!(error as u32, code, "{error:?} must stay #{code}");
@@ -601,6 +602,228 @@ fn pause_does_not_block_close_or_reads() {
     assert_eq!(f.client.campaign_count(), 1);
     let r = f.client.get_receipt(&1);
     assert_eq!(r.amount, 1_000);
+}
+
+#[test]
+fn donate_returns_overflow_on_raised_overflow() {
+    // To test the Overflow path we need raised to be near i128::MAX without
+    // the beneficiary's SAC balance also overflowing (the SAC would throw its
+    // own error first at the same threshold).  We use a minimal mock token
+    // whose transfer always succeeds so that only the contract's checked_add
+    // can return None.
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let admin = Address::generate(&env);
+    let charity = Address::generate(&env);
+    let donor = Address::generate(&env);
+
+    let mock_token = env.register(MockToken, ());
+
+    let contract_id = env.register(Donations, (admin.clone(),));
+    let client = DonationsClient::new(&env, &contract_id);
+    client.allow_token(&mock_token);
+
+    let id = client.create_campaign(
+        &admin,
+        &charity,
+        &mock_token,
+        &String::from_str(&env, "Overflow test"),
+        &String::from_str(&env, ""),
+        &i128::MAX,
+        &10_000,
+    );
+
+    // i128::MAX is odd. Two donations of (i128::MAX / 2) each bring raised to
+    // i128::MAX - 1.  The mock token does not enforce balance limits.
+    let half = i128::MAX / 2;
+    client.donate(&donor, &id, &half, &String::from_str(&env, ""));
+    client.donate(&donor, &id, &half, &String::from_str(&env, ""));
+
+    // Adding 2 more wraps past i128::MAX.
+    assert_eq!(
+        client.try_donate(&donor, &id, &2, &String::from_str(&env, "")),
+        Err(Ok(DonationError::Overflow))
+    );
+}
+
+// -- Campaign URI ---------------------------------------------------------
+
+#[test]
+fn set_campaign_uri_stores_and_emits_event() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let uri = String::from_str(&f.env, "https://example.com/campaign/1.json");
+
+    // No URI yet.
+    assert!(f.client.campaign_uri(&id).is_none());
+
+    f.client.set_campaign_uri(&f.admin, &id, &uri);
+
+    // Event was published (checked before any subsequent contract read).
+    let expected = CampaignUriSet {
+        campaign_id: id,
+        uri: uri.clone(),
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.id)
+            .events()
+            .last(),
+        Some(&expected)
+    );
+
+    // URI is stored.
+    assert_eq!(f.client.campaign_uri(&id), Some(uri));
+}
+
+#[test]
+fn set_campaign_uri_only_creator_can_set() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let uri = String::from_str(&f.env, "https://example.com/meta.json");
+    let stranger = Address::generate(&f.env);
+    assert_eq!(
+        f.client.try_set_campaign_uri(&stranger, &id, &uri),
+        Err(Ok(DonationError::Unauthorized))
+    );
+}
+
+#[test]
+fn set_campaign_uri_rejects_overlong_uri() {
+    let f = setup();
+    let id = open_campaign(&f);
+    // 201 bytes of 'a'.
+    let long: String = String::from_str(
+        &f.env,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    assert_eq!(
+        f.client.try_set_campaign_uri(&f.admin, &id, &long),
+        Err(Ok(DonationError::TextTooLong))
+    );
+}
+
+#[test]
+fn set_campaign_uri_creator_can_update() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let uri1 = String::from_str(&f.env, "https://example.com/v1.json");
+    let uri2 = String::from_str(&f.env, "https://example.com/v2.json");
+    f.client.set_campaign_uri(&f.admin, &id, &uri1);
+    f.client.set_campaign_uri(&f.admin, &id, &uri2);
+    assert_eq!(f.client.campaign_uri(&id), Some(uri2));
+}
+
+// -- Creator transfer -----------------------------------------------------
+
+#[test]
+fn propose_and_accept_creator_transfers_ownership() {
+    let f = setup();
+    let creator = Address::generate(&f.env);
+    let id = f.client.create_campaign(
+        &creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "Transfer test"),
+        &String::from_str(&f.env, ""),
+        &100_000,
+        &10_000,
+    );
+
+    let new_creator = Address::generate(&f.env);
+    f.client.propose_creator(&creator, &id, &new_creator);
+
+    // Not complete yet — old creator is still the creator.
+    assert_eq!(f.client.get_campaign(&id).creator, creator);
+
+    f.client.accept_creator(&new_creator, &id);
+
+    // creator_transferred event was published (checked before any subsequent read).
+    let expected = CreatorTransferred {
+        campaign_id: id,
+        old_creator: creator,
+        new_creator: new_creator.clone(),
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.id)
+            .events()
+            .last(),
+        Some(&expected)
+    );
+
+    // After accept the creator is updated.
+    assert_eq!(f.client.get_campaign(&id).creator, new_creator);
+}
+
+#[test]
+fn stranger_cannot_propose_creator() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let stranger = Address::generate(&f.env);
+    let new_creator = Address::generate(&f.env);
+    assert_eq!(
+        f.client.try_propose_creator(&stranger, &id, &new_creator),
+        Err(Ok(DonationError::Unauthorized))
+    );
+}
+
+#[test]
+fn wrong_address_cannot_accept_creator() {
+    let f = setup();
+    let creator = Address::generate(&f.env);
+    let id = f.client.create_campaign(
+        &creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "Accept test"),
+        &String::from_str(&f.env, ""),
+        &100_000,
+        &10_000,
+    );
+    let proposed = Address::generate(&f.env);
+    let impostor = Address::generate(&f.env);
+    f.client.propose_creator(&creator, &id, &proposed);
+
+    // A different address cannot accept.
+    assert_eq!(
+        f.client.try_accept_creator(&impostor, &id),
+        Err(Ok(DonationError::Unauthorized))
+    );
+    // Original creator is unchanged.
+    assert_eq!(f.client.get_campaign(&id).creator, creator);
+}
+
+#[test]
+fn accept_without_proposal_fails() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let stranger = Address::generate(&f.env);
+    assert_eq!(
+        f.client.try_accept_creator(&stranger, &id),
+        Err(Ok(DonationError::Unauthorized))
+    );
+}
+
+#[soroban_sdk::contract]
+struct MockToken;
+
+#[soroban_sdk::contractimpl]
+impl MockToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+    pub fn balance(_env: Env, _id: Address) -> i128 {
+        0
+    }
 }
 
 #[soroban_sdk::contract]

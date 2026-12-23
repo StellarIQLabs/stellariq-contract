@@ -24,6 +24,7 @@ mod test;
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TITLE_LEN: u32 = 80;
 pub const MAX_TEXT_LEN: u32 = 280;
+pub const MAX_URI_LEN: u32 = 200;
 
 /// Contract error codes. Clients match on the number (`Error(Contract, #N)`),
 /// so this list is append only: never renumber or reuse a value.
@@ -39,7 +40,7 @@ pub enum DonationError {
     Unauthorized = 3,
     /// Returned by `create_campaign` or `donate` while the contract is paused.
     Paused = 4,
-    /// Returned by `donate` for a non-positive amount or if the raised total would overflow.
+    /// Returned by `donate` for a non-positive amount.
     InvalidAmount = 5,
     /// Returned by `create_campaign` when the goal is not positive.
     InvalidGoal = 6,
@@ -51,7 +52,7 @@ pub enum DonationError {
     CampaignClosed = 9,
     /// Returned by `donate` when the ledger timestamp is past the deadline.
     CampaignExpired = 10,
-    /// Returned for an empty or overlong title, overlong description, or overlong memo.
+    /// Returned for an empty or overlong title, overlong description, overlong memo, or overlong URI.
     TextTooLong = 11,
     /// Returned when a receipt id is unknown.
     ReceiptNotFound = 12,
@@ -62,8 +63,38 @@ pub enum DonationError {
     /// Returned by `create_campaign` when `beneficiary` equals `token`.
     /// Sending a token to its own contract address is unrecoverable.
     BeneficiaryIsToken = 15,
+    /// Returned by `donate` when adding `amount` to `raised` would overflow `i128`.
+    Overflow = 16,
 }
 
+/// The immutable details of a campaign, written once at creation.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CampaignInfo {
+    pub id: u32,
+    pub creator: Address,
+    pub beneficiary: Address,
+    pub token: Address,
+    pub title: String,
+    pub description: String,
+    /// Target amount in the token's smallest unit.
+    pub goal: i128,
+    /// Unix timestamp (seconds) after which donations are rejected.
+    pub deadline: u64,
+    pub created_at: u64,
+}
+
+/// The mutable running totals of a campaign, updated on every donation.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CampaignStats {
+    pub raised: i128,
+    pub donor_count: u32,
+    pub donation_count: u32,
+    pub open: bool,
+}
+
+/// The combined view returned by `get_campaign`. Clients do not change.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Campaign {
@@ -159,6 +190,27 @@ pub struct TokenDisallowed {
     pub version: u32,
 }
 
+/// Published when the creator sets or updates the campaign metadata URI.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CampaignUriSet {
+    #[topic]
+    pub campaign_id: u32,
+    pub uri: String,
+    pub version: u32,
+}
+
+/// Published when a two-step creator transfer completes (new creator accepts).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CreatorTransferred {
+    #[topic]
+    pub campaign_id: u32,
+    pub old_creator: Address,
+    pub new_creator: Address,
+    pub version: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -166,7 +218,10 @@ enum DataKey {
     Paused,
     CampaignCount,
     ReceiptCount,
-    Campaign(u32),
+    CampaignInfo(u32),
+    CampaignStats(u32),
+    CampaignUri(u32),
+    PendingCreator(u32),
     Receipt(u64),
     DonorTotal(u32, Address),
     AllowedToken(Address),
@@ -401,7 +456,7 @@ impl Donations {
         }
 
         let id: u32 = Self::campaign_count(env.clone()) + 1;
-        let campaign = Campaign {
+        let info = CampaignInfo {
             id,
             creator: creator.clone(),
             beneficiary: beneficiary.clone(),
@@ -410,13 +465,16 @@ impl Donations {
             description,
             goal,
             deadline,
+            created_at: now,
+        };
+        let stats = CampaignStats {
             raised: 0,
             donor_count: 0,
             donation_count: 0,
             open: true,
-            created_at: now,
         };
-        Self::put_campaign(&env, &campaign);
+        Self::put_campaign_info(&env, &info);
+        Self::put_campaign_stats(&env, id, &stats);
         env.storage().instance().set(&DataKey::CampaignCount, &id);
         env.storage()
             .instance()
@@ -456,18 +514,19 @@ impl Donations {
     /// * `campaign_closed`, with the campaign id as its topic.
     pub fn close_campaign(env: Env, caller: Address, id: u32) -> Result<(), DonationError> {
         caller.require_auth();
-        let mut c = Self::get_campaign(env.clone(), id)?;
-        if caller != c.creator && caller != Self::admin(&env)? {
+        let info = Self::get_campaign_info(&env, id)?;
+        let mut stats = Self::get_campaign_stats(&env, id)?;
+        if caller != info.creator && caller != Self::admin(&env)? {
             return Err(DonationError::Unauthorized);
         }
-        if !c.open {
+        if !stats.open {
             return Err(DonationError::CampaignClosed);
         }
-        c.open = false;
-        Self::put_campaign(&env, &c);
+        stats.open = false;
+        Self::put_campaign_stats(&env, id, &stats);
         CampaignClosed {
             campaign_id: id,
-            raised: c.raised,
+            raised: stats.raised,
             version: EVENT_SCHEMA_VERSION,
         }
         .publish(&env);
@@ -488,16 +547,23 @@ impl Donations {
     /// # Events
     /// None.
     pub fn get_campaign(env: Env, id: u32) -> Result<Campaign, DonationError> {
-        let key = DataKey::Campaign(id);
-        let c: Campaign = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .ok_or(DonationError::CampaignNotFound)?;
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
-        Ok(c)
+        let info = Self::get_campaign_info(&env, id)?;
+        let stats = Self::get_campaign_stats(&env, id)?;
+        Ok(Campaign {
+            id: info.id,
+            creator: info.creator,
+            beneficiary: info.beneficiary,
+            token: info.token,
+            title: info.title,
+            description: info.description,
+            goal: info.goal,
+            deadline: info.deadline,
+            created_at: info.created_at,
+            raised: stats.raised,
+            donor_count: stats.donor_count,
+            donation_count: stats.donation_count,
+            open: stats.open,
+        })
     }
 
     /// Returns how many campaigns exist. This is also the id of the latest one.
@@ -536,8 +602,8 @@ impl Donations {
     /// # Errors
     /// * `NotInitialized` if the constructor has not run.
     /// * `Paused` while donations are paused.
-    /// * `InvalidAmount` if `amount` is 0 or negative, or the campaign total
-    ///   would overflow.
+    /// * `InvalidAmount` if `amount` is 0 or negative.
+    /// * `Overflow` if adding `amount` to the campaign total would overflow `i128`.
     /// * `TextTooLong` if `memo` is too long.
     /// * `CampaignNotFound` if no campaign has `campaign_id`.
     /// * `CampaignClosed` if the campaign is closed.
@@ -569,36 +635,38 @@ impl Donations {
         if memo.len() > MAX_TEXT_LEN {
             return Err(DonationError::TextTooLong);
         }
-        let mut c = Self::get_campaign(env.clone(), campaign_id)?;
-        if !c.open {
+        let info = Self::get_campaign_info(&env, campaign_id)?;
+        let mut stats = Self::get_campaign_stats(&env, campaign_id)?;
+        if !stats.open {
             return Err(DonationError::CampaignClosed);
         }
-        if env.ledger().timestamp() > c.deadline {
+        if env.ledger().timestamp() > info.deadline {
             return Err(DonationError::CampaignExpired);
         }
-        if donor == c.beneficiary {
+        if donor == info.beneficiary {
             return Err(DonationError::SelfDonation);
         }
 
-        TokenClient::new(&env, &c.token).transfer(&donor, &c.beneficiary, &amount);
+        TokenClient::new(&env, &info.token).transfer(&donor, &info.beneficiary, &amount);
 
         let total_key = DataKey::DonorTotal(campaign_id, donor.clone());
         let prev: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
         if prev == 0 {
-            c.donor_count += 1;
+            stats.donor_count += 1;
         }
-        env.storage().persistent().set(&total_key, &(prev + amount));
+        let new_total = prev.checked_add(amount).ok_or(DonationError::Overflow)?;
+        env.storage().persistent().set(&total_key, &new_total);
         env.storage()
             .persistent()
             .extend_ttl(&total_key, TTL_THRESHOLD, TTL_EXTEND);
 
-        let raised_before = c.raised;
-        c.raised = c
+        let raised_before = stats.raised;
+        stats.raised = stats
             .raised
             .checked_add(amount)
-            .ok_or(DonationError::InvalidAmount)?;
-        c.donation_count += 1;
-        Self::put_campaign(&env, &c);
+            .ok_or(DonationError::Overflow)?;
+        stats.donation_count += 1;
+        Self::put_campaign_stats(&env, campaign_id, &stats);
 
         let receipt_id: u64 = Self::receipt_count(env.clone()) + 1;
         let receipt = Receipt {
@@ -624,15 +692,15 @@ impl Donations {
             donor,
             receipt_id,
             amount,
-            raised: c.raised,
+            raised: stats.raised,
             version: EVENT_SCHEMA_VERSION,
         }
         .publish(&env);
-        if raised_before < c.goal && c.raised >= c.goal {
+        if raised_before < info.goal && stats.raised >= info.goal {
             GoalReached {
                 campaign_id,
-                raised: c.raised,
-                goal: c.goal,
+                raised: stats.raised,
+                goal: info.goal,
                 version: EVENT_SCHEMA_VERSION,
             }
             .publish(&env);
@@ -699,6 +767,156 @@ impl Donations {
             .unwrap_or(0)
     }
 
+    // -- Campaign URI -----------------------------------------------------
+
+    /// Store or replace a metadata URI for the campaign.
+    ///
+    /// The URI may point to an image, an IPFS document, or any URL the app
+    /// can resolve. The contract does not validate the content.
+    ///
+    /// # Arguments
+    /// * `caller` - must be the current campaign creator.
+    /// * `id` - campaign id.
+    /// * `uri` - up to 200 bytes.
+    ///
+    /// # Auth
+    /// The creator must sign.
+    ///
+    /// # Errors
+    /// * `CampaignNotFound` if no campaign has `id`.
+    /// * `Unauthorized` if `caller` is not the creator.
+    /// * `TextTooLong` if `uri` exceeds 200 bytes.
+    ///
+    /// # Events
+    /// * `campaign_uri_set`, with the campaign id as its topic.
+    pub fn set_campaign_uri(
+        env: Env,
+        caller: Address,
+        id: u32,
+        uri: String,
+    ) -> Result<(), DonationError> {
+        caller.require_auth();
+        let info = Self::get_campaign_info(&env, id)?;
+        if caller != info.creator {
+            return Err(DonationError::Unauthorized);
+        }
+        if uri.len() > MAX_URI_LEN {
+            return Err(DonationError::TextTooLong);
+        }
+        let key = DataKey::CampaignUri(id);
+        env.storage().persistent().set(&key, &uri);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        CampaignUriSet {
+            campaign_id: id,
+            uri,
+            version: EVENT_SCHEMA_VERSION,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Returns the metadata URI for a campaign, or `None` if none has been set.
+    ///
+    /// # Arguments
+    /// * `id` - campaign id.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn campaign_uri(env: Env, id: u32) -> Option<String> {
+        env.storage().persistent().get(&DataKey::CampaignUri(id))
+    }
+
+    // -- Creator transfer -------------------------------------------------
+
+    /// Propose a new creator for a campaign. Only the current creator may call
+    /// this. The transfer is not complete until the proposed address calls
+    /// `accept_creator`.
+    ///
+    /// # Arguments
+    /// * `caller` - must be the current campaign creator.
+    /// * `id` - campaign id.
+    /// * `new_creator` - address being proposed as the new creator.
+    ///
+    /// # Auth
+    /// The current creator must sign.
+    ///
+    /// # Errors
+    /// * `CampaignNotFound` if no campaign has `id`.
+    /// * `Unauthorized` if `caller` is not the current creator.
+    ///
+    /// # Events
+    /// None.
+    pub fn propose_creator(
+        env: Env,
+        caller: Address,
+        id: u32,
+        new_creator: Address,
+    ) -> Result<(), DonationError> {
+        caller.require_auth();
+        let info = Self::get_campaign_info(&env, id)?;
+        if caller != info.creator {
+            return Err(DonationError::Unauthorized);
+        }
+        let key = DataKey::PendingCreator(id);
+        env.storage().persistent().set(&key, &new_creator);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(())
+    }
+
+    /// Accept a pending creator transfer. Only the address that was proposed
+    /// by the current creator may call this.
+    ///
+    /// # Arguments
+    /// * `new_creator` - the address accepting the transfer; must match the
+    ///   pending proposal.
+    /// * `id` - campaign id.
+    ///
+    /// # Auth
+    /// `new_creator` must sign.
+    ///
+    /// # Errors
+    /// * `CampaignNotFound` if no campaign has `id`.
+    /// * `Unauthorized` if there is no pending proposal or `new_creator` does
+    ///   not match it.
+    ///
+    /// # Events
+    /// * `creator_transferred`, with the campaign id as its topic.
+    pub fn accept_creator(env: Env, new_creator: Address, id: u32) -> Result<(), DonationError> {
+        new_creator.require_auth();
+        let mut info = Self::get_campaign_info(&env, id)?;
+        let pending_key = DataKey::PendingCreator(id);
+        let pending: Address = env
+            .storage()
+            .persistent()
+            .get(&pending_key)
+            .ok_or(DonationError::Unauthorized)?;
+        if new_creator != pending {
+            return Err(DonationError::Unauthorized);
+        }
+        let old_creator = info.creator.clone();
+        info.creator = new_creator.clone();
+        Self::put_campaign_info(&env, &info);
+        env.storage().persistent().remove(&pending_key);
+        CreatorTransferred {
+            campaign_id: id,
+            old_creator,
+            new_creator,
+            version: EVENT_SCHEMA_VERSION,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     // -- Internals --------------------------------------------------------
 
     fn admin(env: &Env) -> Result<Address, DonationError> {
@@ -716,9 +934,43 @@ impl Donations {
         Ok(())
     }
 
-    fn put_campaign(env: &Env, c: &Campaign) {
-        let key = DataKey::Campaign(c.id);
-        env.storage().persistent().set(&key, c);
+    fn get_campaign_info(env: &Env, id: u32) -> Result<CampaignInfo, DonationError> {
+        let key = DataKey::CampaignInfo(id);
+        let info: CampaignInfo = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(DonationError::CampaignNotFound)?;
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(info)
+    }
+
+    fn get_campaign_stats(env: &Env, id: u32) -> Result<CampaignStats, DonationError> {
+        let key = DataKey::CampaignStats(id);
+        let stats: CampaignStats = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(DonationError::CampaignNotFound)?;
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        Ok(stats)
+    }
+
+    fn put_campaign_info(env: &Env, info: &CampaignInfo) {
+        let key = DataKey::CampaignInfo(info.id);
+        env.storage().persistent().set(&key, info);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+    }
+
+    fn put_campaign_stats(env: &Env, id: u32, stats: &CampaignStats) {
+        let key = DataKey::CampaignStats(id);
+        env.storage().persistent().set(&key, stats);
         env.storage()
             .persistent()
             .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);

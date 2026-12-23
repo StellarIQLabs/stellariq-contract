@@ -31,7 +31,10 @@ transparency.
 | `set_paused(paused)` | admin | emergency stop |
 | `allow_token(token)` | admin | lets new campaigns use `token` |
 | `disallow_token(token)` | admin | blocks new campaigns with `token`; existing ones are unaffected |
-| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
+| `set_campaign_uri(caller, id, uri)` | creator | stores or replaces a metadata URI (max 200 bytes) |
+| `propose_creator(caller, id, new_creator)` | current creator | step 1 of two-step creator transfer |
+| `accept_creator(new_creator, id)` | proposed address | step 2; completes the transfer |
+| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `campaign_uri`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
 
 ## Events
 
@@ -43,6 +46,8 @@ transparency.
 | `goal_reached` | `campaign_id` | raised, goal, version (once, on the donation that meets the goal) |
 | `token_allowed` | `token` | version |
 | `token_disallowed` | `token` | version |
+| `campaign_uri_set` | `campaign_id` | uri, version |
+| `creator_transferred` | `campaign_id` | old_creator, new_creator, version |
 
 ## Restoring archived campaigns and receipts
 
