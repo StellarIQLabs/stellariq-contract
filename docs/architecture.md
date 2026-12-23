@@ -48,7 +48,10 @@ invoke`.
 | `Paused` | instance | `bool` | blocks new campaigns and donations |
 | `CampaignCount` | instance | `u32` | last campaign id, ids start at 1 |
 | `ReceiptCount` | instance | `u64` | last receipt id, ids start at 1 |
-| `Campaign(id)` | persistent | `Campaign` | totals updated on every donation |
+| `CampaignInfo(id)` | persistent | `CampaignInfo` | immutable details written once at creation |
+| `CampaignStats(id)` | persistent | `CampaignStats` | mutable totals updated on every donation |
+| `CampaignUri(id)` | persistent | `String` | optional metadata URI, set by the creator |
+| `PendingCreator(id)` | persistent | `Address` | proposed new creator awaiting acceptance |
 | `Receipt(id)` | persistent | `Receipt` | written once, never changed |
 | `DonorTotal(campaign, donor)` | persistent | `i128` | used to count unique donors |
 | `AllowedToken(token)` | persistent | `bool` | tokens new campaigns may use |
@@ -71,6 +74,8 @@ views. Their storage cost:
   extension at the rates in [`costs.md`](costs.md).
 - Reads are paged and capped at 50 ids (`MAX_PAGE_LIMIT`), so one view call
   reads at most 51 entries however long the list grows.
+
+> **Storage layout change (introduced with #41):** `Campaign` is now stored as two separate entries — `CampaignInfo` (immutable fields) and `CampaignStats` (mutable totals) — so `donate` only reads and writes the small stats entry. `get_campaign` reconstructs the flat `Campaign` struct that clients already use. This is a **breaking storage change**: existing deployments must be redeployed or migrated; they cannot be upgraded in place.
 
 TTL: the contract asks the network to extend instance storage and every
 persistent entry it touches to 30 days (518,400 ledgers) when less than one
@@ -140,19 +145,20 @@ number, so existing values are never renumbered.
 | 2 | NotInitialized | any call before the constructor ran |
 | 3 | Unauthorized | `close_campaign` by someone other than creator or admin |
 | 4 | Paused | `create_campaign`, `donate` while paused |
-| 5 | InvalidAmount | `donate` with amount <= 0, or `raised` overflow |
+| 5 | InvalidAmount | `donate` with amount <= 0 |
 | 6 | InvalidGoal | `create_campaign` with goal <= 0 |
 | 7 | InvalidDeadline | `create_campaign` with a deadline not in the future |
 | 8 | CampaignNotFound | unknown campaign id |
 | 9 | CampaignClosed | `donate` or `close_campaign` on a closed campaign |
 | 10 | CampaignExpired | `donate` when the ledger timestamp is greater than the deadline |
-| 11 | TextTooLong | empty or long title, long description or memo |
+| 11 | TextTooLong | empty or long title, long description, memo, or URI |
 | 12 | ReceiptNotFound | unknown receipt id |
 | 13 | SelfDonation | donor is the campaign beneficiary |
 | 14 | TokenNotAllowed | `create_campaign` with a token not on the allowlist |
 | 15 | InvalidText | a control character in a title, description (newline allowed) or memo |
 | 16 | InvalidBatchSize | `donate_many` with 0 or more than 5 gifts, `campaign_totals` with more than 50 ids |
 | 15 | BeneficiaryIsToken | `create_campaign` when `beneficiary` equals `token` |
+| 16 | Overflow | `donate` when adding `amount` to `raised` would overflow `i128` |
 
 ## 7. Related documents
 
