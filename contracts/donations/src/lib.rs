@@ -69,13 +69,9 @@ pub enum DonationError {
     SelfDonation = 13,
     /// Returned by `create_campaign` when the token is not on the allowlist.
     TokenNotAllowed = 14,
-    /// Returned when a title, description or memo contains a control
-    /// character (a byte below 0x20, other than a newline in a description,
-    /// or 0x7f).
+    /// Returned when a title, description or memo contains a control character.
     InvalidText = 15,
-    /// Returned by `donate_many` when `gifts` is empty or longer than
-    /// `MAX_GIFTS`, and by `campaign_totals` when `ids` is longer than
-    /// `MAX_TOTALS_IDS`.
+    /// Returned by `donate_many` or `campaign_totals` for a batch of the wrong size.
     InvalidBatchSize = 16,
 }
 
@@ -582,33 +578,24 @@ impl Donations {
         Self::record_gift(env, donor, campaign_id, amount, memo)
     }
 
-    /// Give to several campaigns in one call, with one signature and one fee.
-    /// Each gift runs exactly the checks of `donate`, moves its own funds
-    /// straight to that campaign's beneficiary, and gets its own receipt and
-    /// events.
-    ///
-    /// All or nothing: if any gift fails, the whole call reverts and no
-    /// funds move, no receipt is stored and no event is published.
+    /// Gives to several campaigns with one signature. Each gift runs the
+    /// `donate` checks and gets its own receipt and events. If any gift
+    /// fails, the whole call reverts.
     ///
     /// # Arguments
-    /// * `donor` - account giving the funds. Must not be the beneficiary of
-    ///   any of the campaigns.
-    /// * `gifts` - `(campaign_id, amount)` pairs, 1 to `MAX_GIFTS` (5) of
-    ///   them, processed in order. The same campaign may appear more than
-    ///   once.
-    /// * `memo` - up to 280 bytes, stored on every receipt. It may be empty.
+    /// * `donor` - account giving the funds.
+    /// * `gifts` - 1 to `MAX_GIFTS` (5) `(campaign_id, amount)` pairs.
+    /// * `memo` - up to 280 bytes, stored on every receipt.
     ///
     /// # Auth
-    /// `donor` must sign once. The token transfers also need the donor's
-    /// authorization, which simulation records.
+    /// `donor` must sign.
     ///
     /// # Errors
     /// * `InvalidBatchSize` if `gifts` is empty or has more than 5 entries.
-    /// * Any error `donate` returns, for the first gift that fails.
+    /// * Any `donate` error, for the first gift that fails.
     ///
     /// # Events
-    /// * `donation_made` for every gift, and `goal_reached` for any gift that
-    ///   takes its campaign to the goal, as `donate` does.
+    /// Those of `donate`, for every gift.
     ///
     /// Returns the receipt ids, in the order of `gifts`.
     pub fn donate_many(
@@ -779,16 +766,11 @@ impl Donations {
             .unwrap_or(0)
     }
 
-    /// Returns the running totals of several campaigns in one call, for
-    /// pages that show progress for many campaigns at once.
+    /// Returns `(id, raised, donor_count, open)` for each id that exists, in
+    /// the order given. Unknown ids are skipped.
     ///
     /// # Arguments
     /// * `ids` - up to `MAX_TOTALS_IDS` (50) campaign ids.
-    ///
-    /// Returns `(id, raised, donor_count, open)` for each id that exists, in
-    /// the order given. Unknown ids are skipped, so the result can be shorter
-    /// than `ids`. `open` is the stored flag: a campaign past its deadline
-    /// still reports `true` until it is closed.
     ///
     /// # Auth
     /// None, read only.
