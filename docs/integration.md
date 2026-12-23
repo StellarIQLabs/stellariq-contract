@@ -117,7 +117,24 @@ dedicated error for it.
 | Number of campaigns | `campaign_count()` |
 | One receipt | `get_receipt(id)` |
 | Total a donor gave to a campaign | `donor_total(campaign_id, donor)` |
+| Campaigns an account created | `campaigns_by_creator(creator, start, limit)` |
+| Campaigns a wallet gave to ("My donations") | `donor_campaigns(donor, start, limit)` |
 | Paused flag | `is_paused()` |
+
+`donor_total` returns `0` only when the campaign exists and the donor has not
+given to it. An unknown campaign id fails with `Error(Contract, #8)`
+(`CampaignNotFound`), so a mistyped id is not shown as "gave nothing".
+
+`campaigns_by_creator` and `donor_campaigns` return campaign ids, oldest
+first, one page at a time:
+
+- `start` is the 0-based position in the list and `limit` the page size.
+  A `limit` above 50 (`MAX_PAGE_LIMIT`) is lowered to 50.
+- To read everything, start at `0` and add the number of ids returned to
+  `start` until a page comes back shorter than `limit`.
+- In `donor_campaigns` each campaign appears once, at the position of the
+  donor's first gift to it, however many times they gave. Pair it with
+  `donor_total(campaign_id, donor)` for the amount.
 
 For lists, history and statistics use the app API
 (`/v1/campaigns`, `/v1/campaigns/:id/donations`, `/v1/receipts/:id`), which is

@@ -50,6 +50,25 @@ invoke`.
 | `Receipt(id)` | persistent | `Receipt` | written once, never changed |
 | `DonorTotal(campaign, donor)` | persistent | `i128` | used to count unique donors |
 | `AllowedToken(token)` | persistent | `bool` | tokens new campaigns may use |
+| `CreatorCampaignCount(creator)` | persistent | `u32` | how many campaigns `creator` opened |
+| `CreatorCampaign(creator, n)` | persistent | `u32` | id of the `n`-th (0-based) campaign `creator` opened |
+| `DonorCampaignCount(donor)` | persistent | `u32` | how many distinct campaigns `donor` gave to |
+| `DonorCampaign(donor, n)` | persistent | `u32` | id of the `n`-th (0-based) campaign `donor` first gave to |
+
+The last four keys back the `campaigns_by_creator` and `donor_campaigns`
+views. Their storage cost:
+
+- `create_campaign` writes one `CreatorCampaign` entry and rewrites the
+  creator's count, so each campaign adds one small entry, plus one count entry
+  the first time an address creates a campaign.
+- `donate` writes one `DonorCampaign` entry and rewrites the donor's count only
+  on a donor's first gift to a campaign (the same moment `donor_count` grows).
+  Repeat gifts to the same campaign add nothing.
+- Each of these entries is about 130 bytes of key and value, a little smaller
+  than a `DonorTotal` entry, which is about 0.047 XLM of rent for a 30-day
+  extension at the rates in [`costs.md`](costs.md).
+- Reads are paged and capped at 50 ids (`MAX_PAGE_LIMIT`), so one view call
+  reads at most 51 entries however long the list grows.
 
 TTL: the contract asks the network to extend instance storage and every
 persistent entry it touches to 30 days (518,400 ledgers) when less than one

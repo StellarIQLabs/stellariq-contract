@@ -14,9 +14,22 @@
 //!   anyone can look up by id, which is what the app and indexer read.
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, token::TokenClient,
-    Address, Env, String,
+    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
+    token::TokenClient, Address, Env, String, Vec,
 };
+
+// Key and value metadata stored in the WASM's `contractmetav0` section. Read it
+// with `stellar contract info meta --wasm <path>` or `--id <contract id>`.
+contractmeta!(key = "name", val = "StellarIQ Give donations");
+contractmeta!(
+    key = "desc",
+    val = "Non-custodial charity campaigns: donations go straight to the beneficiary and leave an on-chain receipt."
+);
+contractmeta!(
+    key = "source_repo",
+    val = "https://github.com/StellarIQLabs/stellariq-contract"
+);
+contractmeta!(key = "version", val = env!("CARGO_PKG_VERSION"));
 
 #[cfg(test)]
 mod test;
@@ -24,6 +37,9 @@ mod test;
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TITLE_LEN: u32 = 80;
 pub const MAX_TEXT_LEN: u32 = 280;
+/// Most ids a paged list view (`campaigns_by_creator`, `donor_campaigns`)
+/// returns in one call. A larger `limit` is lowered to this value.
+pub const MAX_PAGE_LIMIT: u32 = 50;
 
 /// Contract error codes. Clients match on the number (`Error(Contract, #N)`),
 /// so this list is append only: never renumber or reuse a value.
@@ -167,6 +183,14 @@ enum DataKey {
     Receipt(u64),
     DonorTotal(u32, Address),
     AllowedToken(Address),
+    /// Number of campaigns an address has created.
+    CreatorCampaignCount(Address),
+    /// The n-th (0-based) campaign id an address created.
+    CreatorCampaign(Address, u32),
+    /// Number of distinct campaigns an address has donated to.
+    DonorCampaignCount(Address),
+    /// The n-th (0-based) campaign id an address first donated to.
+    DonorCampaign(Address, u32),
 }
 
 const TTL_THRESHOLD: u32 = 17_280;
@@ -410,6 +434,12 @@ impl Donations {
             created_at: now,
         };
         Self::put_campaign(&env, &campaign);
+        Self::append_index(
+            &env,
+            DataKey::CreatorCampaignCount(creator.clone()),
+            |n| DataKey::CreatorCampaign(creator.clone(), n),
+            id,
+        );
         env.storage().instance().set(&DataKey::CampaignCount, &id);
         env.storage()
             .instance()
@@ -579,6 +609,12 @@ impl Donations {
         let prev: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
         if prev == 0 {
             c.donor_count += 1;
+            Self::append_index(
+                &env,
+                DataKey::DonorCampaignCount(donor.clone()),
+                |n| DataKey::DonorCampaign(donor.clone(), n),
+                campaign_id,
+            );
         }
         env.storage().persistent().set(&total_key, &(prev + amount));
         env.storage()
@@ -671,7 +707,7 @@ impl Donations {
     }
 
     /// Returns the total `donor` has given to a campaign, or 0 if they have
-    /// given nothing.
+    /// given nothing to a campaign that exists.
     ///
     /// # Arguments
     /// * `campaign_id` - campaign id.
@@ -681,15 +717,84 @@ impl Donations {
     /// None, read only.
     ///
     /// # Errors
+    /// * `CampaignNotFound` if no campaign has `campaign_id`, so a mistyped id
+    ///   is not mistaken for a donor who gave nothing.
+    ///
+    /// # Events
+    /// None.
+    pub fn donor_total(env: Env, campaign_id: u32, donor: Address) -> Result<i128, DonationError> {
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Campaign(campaign_id))
+        {
+            return Err(DonationError::CampaignNotFound);
+        }
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&DataKey::DonorTotal(campaign_id, donor))
+            .unwrap_or(0))
+    }
+
+    /// Returns the ids of the campaigns `creator` opened, oldest first.
+    ///
+    /// # Arguments
+    /// * `creator` - address that called `create_campaign`.
+    /// * `start` - 0-based position in the creator's list to start from.
+    /// * `limit` - most ids to return. Values above `MAX_PAGE_LIMIT` (50) are
+    ///   lowered to 50.
+    ///
+    /// Returns an empty list when `start` is past the end or `limit` is 0.
+    /// To read every page, call again with `start` increased by the number of
+    /// ids returned until fewer than `limit` come back.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
     /// None.
     ///
     /// # Events
     /// None.
-    pub fn donor_total(env: Env, campaign_id: u32, donor: Address) -> i128 {
-        env.storage()
-            .persistent()
-            .get(&DataKey::DonorTotal(campaign_id, donor))
-            .unwrap_or(0)
+    pub fn campaigns_by_creator(env: Env, creator: Address, start: u32, limit: u32) -> Vec<u32> {
+        Self::read_index(
+            &env,
+            DataKey::CreatorCampaignCount(creator.clone()),
+            |n| DataKey::CreatorCampaign(creator.clone(), n),
+            start,
+            limit,
+        )
+    }
+
+    /// Returns the ids of the campaigns `donor` has given to, in the order of
+    /// their first donation to each. A campaign appears once however many
+    /// times the donor gave to it.
+    ///
+    /// # Arguments
+    /// * `donor` - donor address.
+    /// * `start` - 0-based position in the donor's list to start from.
+    /// * `limit` - most ids to return. Values above `MAX_PAGE_LIMIT` (50) are
+    ///   lowered to 50.
+    ///
+    /// Returns an empty list when `start` is past the end or `limit` is 0.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn donor_campaigns(env: Env, donor: Address, start: u32, limit: u32) -> Vec<u32> {
+        Self::read_index(
+            &env,
+            DataKey::DonorCampaignCount(donor.clone()),
+            |n| DataKey::DonorCampaign(donor.clone(), n),
+            start,
+            limit,
+        )
     }
 
     // -- Internals --------------------------------------------------------
@@ -707,6 +812,39 @@ impl Donations {
             return Err(DonationError::Paused);
         }
         Ok(())
+    }
+
+    /// Appends `id` to a per-address list stored as a count key plus one
+    /// persistent entry per position, and extends the TTL of both.
+    fn append_index(env: &Env, count_key: DataKey, item_key: impl Fn(u32) -> DataKey, id: u32) {
+        let store = env.storage().persistent();
+        let n: u32 = store.get(&count_key).unwrap_or(0);
+        let key = item_key(n);
+        store.set(&key, &id);
+        store.extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        store.set(&count_key, &(n + 1));
+        store.extend_ttl(&count_key, TTL_THRESHOLD, TTL_EXTEND);
+    }
+
+    /// Reads up to `limit` (capped at `MAX_PAGE_LIMIT`) ids from a list
+    /// written by `append_index`, starting at position `start`.
+    fn read_index(
+        env: &Env,
+        count_key: DataKey,
+        item_key: impl Fn(u32) -> DataKey,
+        start: u32,
+        limit: u32,
+    ) -> Vec<u32> {
+        let store = env.storage().persistent();
+        let n: u32 = store.get(&count_key).unwrap_or(0);
+        let end = start.saturating_add(limit.min(MAX_PAGE_LIMIT)).min(n);
+        let mut out = Vec::new(env);
+        for i in start..end {
+            if let Some(id) = store.get::<DataKey, u32>(&item_key(i)) {
+                out.push_back(id);
+            }
+        }
+        out
     }
 
     fn put_campaign(env: &Env, c: &Campaign) {

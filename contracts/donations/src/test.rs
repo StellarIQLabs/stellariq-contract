@@ -506,3 +506,216 @@ fn contract_account_can_donate() {
         2_000
     );
 }
+
+fn open_campaign_by(f: &Fixture, creator: &Address) -> u32 {
+    f.client.create_campaign(
+        creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "School meals"),
+        &String::from_str(&f.env, ""),
+        &1_000,
+        &10_000,
+    )
+}
+
+fn ids(env: &Env, list: &[u32]) -> soroban_sdk::Vec<u32> {
+    soroban_sdk::Vec::from_slice(env, list)
+}
+
+#[test]
+fn donor_total_rejects_unknown_campaign() {
+    let f = setup();
+    assert_eq!(
+        f.client.try_donor_total(&1, &f.donor),
+        Err(Ok(DonationError::CampaignNotFound))
+    );
+    let id = open_campaign(&f);
+    assert_eq!(
+        f.client.try_donor_total(&(id + 1), &f.donor),
+        Err(Ok(DonationError::CampaignNotFound))
+    );
+}
+
+#[test]
+fn donor_total_is_zero_for_real_campaign_without_gifts() {
+    let f = setup();
+    let id = open_campaign(&f);
+    assert_eq!(f.client.donor_total(&id, &f.donor), 0);
+    give(&f, id, 700);
+    assert_eq!(f.client.donor_total(&id, &f.donor), 700);
+    let stranger = Address::generate(&f.env);
+    assert_eq!(f.client.donor_total(&id, &stranger), 0);
+}
+
+#[test]
+fn campaigns_by_creator_lists_in_creation_order() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let bob = Address::generate(&f.env);
+    let a1 = open_campaign_by(&f, &alice);
+    let b1 = open_campaign_by(&f, &bob);
+    let a2 = open_campaign_by(&f, &alice);
+    let a3 = open_campaign_by(&f, &alice);
+
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &0, &10),
+        ids(&f.env, &[a1, a2, a3])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&bob, &0, &10),
+        ids(&f.env, &[b1])
+    );
+    let nobody = Address::generate(&f.env);
+    assert_eq!(f.client.campaigns_by_creator(&nobody, &0, &10).len(), 0);
+}
+
+#[test]
+fn campaigns_by_creator_pages() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let created = [(); 5].map(|_| open_campaign_by(&f, &alice));
+
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &0, &2),
+        ids(&f.env, &created[0..2])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &2, &2),
+        ids(&f.env, &created[2..4])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &4, &2),
+        ids(&f.env, &created[4..5])
+    );
+    assert_eq!(f.client.campaigns_by_creator(&alice, &5, &2).len(), 0);
+    assert_eq!(
+        f.client
+            .campaigns_by_creator(&alice, &u32::MAX, &u32::MAX)
+            .len(),
+        0
+    );
+    assert_eq!(f.client.campaigns_by_creator(&alice, &0, &0).len(), 0);
+}
+
+/// Writes `count` ids (1, 2, ...) straight into an index, so the cap can be
+/// tested without creating dozens of campaigns.
+fn seed_index(f: &Fixture, count_key: DataKey, item_key: impl Fn(u32) -> DataKey, count: u32) {
+    f.env.as_contract(&f.id, || {
+        let store = f.env.storage().persistent();
+        for n in 0..count {
+            store.set(&item_key(n), &(n + 1));
+        }
+        store.set(&count_key, &count);
+    });
+}
+
+#[test]
+fn campaigns_by_creator_caps_limit() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let total = MAX_PAGE_LIMIT + 3;
+    seed_index(
+        &f,
+        DataKey::CreatorCampaignCount(alice.clone()),
+        |n| DataKey::CreatorCampaign(alice.clone(), n),
+        total,
+    );
+    let page = f.client.campaigns_by_creator(&alice, &0, &u32::MAX);
+    assert_eq!(page.len(), MAX_PAGE_LIMIT);
+    assert_eq!(page.get(0), Some(1));
+    assert_eq!(page.get(MAX_PAGE_LIMIT - 1), Some(MAX_PAGE_LIMIT));
+    let page = f
+        .client
+        .campaigns_by_creator(&alice, &0, &(MAX_PAGE_LIMIT + 1));
+    assert_eq!(page.len(), MAX_PAGE_LIMIT);
+    let rest = f
+        .client
+        .campaigns_by_creator(&alice, &MAX_PAGE_LIMIT, &u32::MAX);
+    assert_eq!(rest, ids(&f.env, &[total - 2, total - 1, total]));
+}
+
+#[test]
+fn donor_campaigns_lists_each_campaign_once() {
+    let f = setup();
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign(&f);
+    let c3 = open_campaign(&f);
+    give(&f, c2, 10);
+    give(&f, c1, 10);
+    give(&f, c2, 10);
+    give(&f, c1, 10);
+    give(&f, c2, 10);
+
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &10),
+        ids(&f.env, &[c2, c1])
+    );
+    give(&f, c3, 10);
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &10),
+        ids(&f.env, &[c2, c1, c3])
+    );
+    let stranger = Address::generate(&f.env);
+    assert_eq!(f.client.donor_campaigns(&stranger, &0, &10).len(), 0);
+}
+
+#[test]
+fn donor_campaigns_pages() {
+    let f = setup();
+    let campaigns = [(); 4].map(|_| open_campaign(&f));
+    for id in campaigns {
+        give(&f, id, 1);
+    }
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &3),
+        ids(&f.env, &campaigns[0..3])
+    );
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &3, &3),
+        ids(&f.env, &campaigns[3..4])
+    );
+    assert_eq!(f.client.donor_campaigns(&f.donor, &4, &3).len(), 0);
+    assert_eq!(f.client.donor_campaigns(&f.donor, &0, &0).len(), 0);
+}
+
+#[test]
+fn donor_campaigns_caps_limit() {
+    let f = setup();
+    let total = MAX_PAGE_LIMIT + 2;
+    seed_index(
+        &f,
+        DataKey::DonorCampaignCount(f.donor.clone()),
+        |n| DataKey::DonorCampaign(f.donor.clone(), n),
+        total,
+    );
+    let first = f.client.donor_campaigns(&f.donor, &0, &u32::MAX);
+    assert_eq!(first.len(), MAX_PAGE_LIMIT);
+    assert_eq!(first.get(0), Some(1));
+    let rest = f
+        .client
+        .donor_campaigns(&f.donor, &MAX_PAGE_LIMIT, &MAX_PAGE_LIMIT);
+    assert_eq!(rest, ids(&f.env, &[total - 1, total]));
+}
+
+#[test]
+fn index_entries_get_the_same_ttl_as_other_persistent_keys() {
+    let f = setup();
+    let id = open_campaign(&f);
+    give(&f, id, 10);
+    use soroban_sdk::testutils::storage::Persistent as _;
+    f.env.as_contract(&f.id, || {
+        let store = f.env.storage().persistent();
+        let campaign_ttl = store.get_ttl(&DataKey::Campaign(id));
+        for key in [
+            DataKey::DonorCampaignCount(f.donor.clone()),
+            DataKey::DonorCampaign(f.donor.clone(), 0),
+            DataKey::CreatorCampaignCount(f.admin.clone()),
+            DataKey::CreatorCampaign(f.admin.clone(), 0),
+            DataKey::DonorTotal(id, f.donor.clone()),
+        ] {
+            assert_eq!(store.get_ttl(&key), campaign_ttl);
+        }
+        assert_eq!(campaign_ttl, TTL_EXTEND);
+    });
+}

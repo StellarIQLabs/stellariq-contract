@@ -14,6 +14,7 @@ inclusion fees.
 | `Receipt(id)` | about 300 bytes with an empty memo; memo adds bytes | about 1,080,625 stroops (0.1080625 XLM), plus about 3,602 stroops per memo byte |
 | `DonorTotal(campaign_id, donor)` | about 145 bytes | about 522,303 stroops (0.0522303 XLM) |
 | `AllowedToken(token)` | about 125 bytes | about 450,261 stroops (0.0450261 XLM) |
+| `CreatorCampaign(creator, n)`, `DonorCampaign(donor, n)` and their count keys | about 130 bytes each | about 468,271 stroops (0.0468271 XLM) each |
 
 These are approximate serialized key-and-value sizes, not exact measurements
 of each live ledger entry. Campaign size varies with its title and
