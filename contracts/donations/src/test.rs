@@ -1,7 +1,9 @@
 use super::*;
 use soroban_sdk::Event as _;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{
+        storage::Instance as _, storage::Persistent as _, Address as _, Events as _, Ledger,
+    },
     token::{StellarAssetClient, TokenClient},
     Address, Env, String,
 };
@@ -238,6 +240,72 @@ fn pause_blocks_donations() {
     );
 }
 
+#[test]
+fn unpausing_restores_donations() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let memo = String::from_str(&f.env, "");
+
+    assert!(!f.client.is_paused());
+    f.client.set_paused(&true);
+    assert!(f.client.is_paused());
+    assert_eq!(
+        f.client.try_donate(&f.donor, &id, &10, &memo),
+        Err(Ok(DonationError::Paused))
+    );
+
+    f.client.set_paused(&false);
+    assert!(!f.client.is_paused());
+    assert_eq!(f.client.donate(&f.donor, &id, &10, &memo), 1);
+    assert_eq!(f.client.get_campaign(&id).raised, 10);
+    assert_eq!(f.client.receipt_count(), 1);
+}
+
+/// Minimal SEP-41 token that never overflows a balance, so a donation can
+/// push `campaign.raised` right up to `i128::MAX` and exercise `checked_add`.
+#[soroban_sdk::contract]
+struct UnlimitedToken;
+
+#[soroban_sdk::contractimpl]
+impl UnlimitedToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+}
+
+#[test]
+fn overflowing_campaign_total_is_rejected_without_changing_state() {
+    let f = setup();
+    let token = f.env.register(UnlimitedToken, ());
+    f.client.allow_token(&token);
+    let id = f.client.create_campaign(
+        &f.admin,
+        &f.charity,
+        &token,
+        &String::from_str(&f.env, "Huge goal"),
+        &String::from_str(&f.env, ""),
+        &i128::MAX,
+        &10_000,
+    );
+    let first_donor = Address::generate(&f.env);
+    let second_donor = Address::generate(&f.env);
+    let memo = String::from_str(&f.env, "");
+    let first = i128::MAX - 10;
+
+    assert_eq!(f.client.donate(&first_donor, &id, &first, &memo), 1);
+
+    // raised + 11 overflows i128::MAX.
+    assert_eq!(
+        f.client.try_donate(&second_donor, &id, &11, &memo),
+        Err(Ok(DonationError::InvalidAmount))
+    );
+
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.raised, first);
+    assert_eq!(c.donation_count, 1);
+    assert_eq!(c.donor_count, 1);
+    assert_eq!(f.client.receipt_count(), 1);
+    assert_eq!(f.client.donor_total(&id, &second_donor), 0);
+}
+
 // -- Token allowlist ------------------------------------------------------
 
 fn new_token(f: &Fixture) -> Address {
@@ -436,6 +504,7 @@ fn error_codes_are_stable() {
         (DonationError::TokenNotAllowed, 14),
         (DonationError::InvalidText, 15),
         (DonationError::InvalidBatchSize, 16),
+        (DonationError::BeneficiaryIsToken, 15),
     ];
     for (error, code) in expected {
         assert_eq!(error as u32, code, "{error:?} must stay #{code}");
@@ -480,6 +549,130 @@ fn fresh_contract_starts_with_zero_counts() {
     assert!(!f.client.is_paused());
 }
 
+#[test]
+fn create_campaign_rejects_beneficiary_equal_to_token() {
+    let f = setup();
+    // Using the token address as the beneficiary must be rejected.
+    assert_eq!(
+        f.client.try_create_campaign(
+            &f.admin,
+            &f.token, // beneficiary == token
+            &f.token,
+            &String::from_str(&f.env, "Bad campaign"),
+            &String::from_str(&f.env, ""),
+            &100_000,
+            &10_000,
+        ),
+        Err(Ok(DonationError::BeneficiaryIsToken))
+    );
+    assert_eq!(f.client.campaign_count(), 0);
+}
+
+#[test]
+fn donor_total_is_per_campaign() {
+    let f = setup();
+
+    // Create two campaigns.
+    let id1 = open_campaign(&f);
+    let id2 = open_campaign(&f);
+
+    // Donor gives only to campaign 1.
+    let memo = String::from_str(&f.env, "");
+    f.client.donate(&f.donor, &id1, &300, &memo);
+
+    // Totals are campaign-scoped.
+    assert_eq!(f.client.donor_total(&id1, &f.donor), 300);
+    assert_eq!(f.client.donor_total(&id2, &f.donor), 0);
+
+    // donor_count on each campaign reflects only its own donors.
+    assert_eq!(f.client.get_campaign(&id1).donor_count, 1);
+    assert_eq!(f.client.get_campaign(&id2).donor_count, 0);
+
+    // Now donate to campaign 2 as well.
+    f.client.donate(&f.donor, &id2, &500, &memo);
+
+    assert_eq!(f.client.donor_total(&id1, &f.donor), 300);
+    assert_eq!(f.client.donor_total(&id2, &f.donor), 500);
+    assert_eq!(f.client.get_campaign(&id1).donor_count, 1);
+    assert_eq!(f.client.get_campaign(&id2).donor_count, 1);
+}
+
+#[test]
+fn admin_can_close_campaign_it_did_not_create() {
+    let f = setup();
+
+    // A campaign created by a different address.
+    let creator = Address::generate(&f.env);
+    let id = f.client.create_campaign(
+        &creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "Creator campaign"),
+        &String::from_str(&f.env, ""),
+        &100_000,
+        &10_000,
+    );
+
+    // Admin (not the creator) closes the campaign.
+    f.client.close_campaign(&f.admin, &id);
+
+    // campaign_closed was published.
+    let expected = CampaignClosed {
+        campaign_id: id,
+        raised: 0,
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.id)
+            .events()
+            .last(),
+        Some(&expected)
+    );
+
+    // Further donations fail with CampaignClosed.
+    assert!(!f.client.get_campaign(&id).open);
+    assert_eq!(
+        f.client
+            .try_donate(&f.donor, &id, &10, &String::from_str(&f.env, "")),
+        Err(Ok(DonationError::CampaignClosed))
+    );
+}
+
+#[test]
+fn pause_does_not_block_close_or_reads() {
+    let f = setup();
+    let id = open_campaign(&f);
+
+    // Donate once so there is a receipt and a non-zero total.
+    let memo = String::from_str(&f.env, "");
+    f.client.donate(&f.donor, &id, &1_000, &memo);
+
+    // Pause the contract.
+    f.client.set_paused(&true);
+    assert!(f.client.is_paused());
+
+    // donate fails while paused.
+    assert_eq!(
+        f.client.try_donate(&f.donor, &id, &10, &memo),
+        Err(Ok(DonationError::Paused))
+    );
+
+    // close_campaign still works while paused.
+    f.client.close_campaign(&f.admin, &id);
+    assert!(!f.client.get_campaign(&id).open);
+
+    // Read-only views are unaffected by the pause flag.
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.raised, 1_000);
+    assert_eq!(f.client.campaign_count(), 1);
+    let r = f.client.get_receipt(&1);
+    assert_eq!(r.amount, 1_000);
+}
+
 #[soroban_sdk::contract]
 struct DonorContract;
 
@@ -521,6 +714,14 @@ fn open_campaign_for(f: &Fixture, beneficiary: &Address, goal: i128) -> u32 {
         &String::from_str(&f.env, "Shelter"),
         &String::from_str(&f.env, ""),
         &goal,
+fn open_campaign_by(f: &Fixture, creator: &Address) -> u32 {
+    f.client.create_campaign(
+        creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "School meals"),
+        &String::from_str(&f.env, ""),
+        &1_000,
         &10_000,
     )
 }
@@ -861,4 +1062,240 @@ fn campaign_totals_caps_ids() {
         f.client.try_campaign_totals(&over),
         Err(Ok(DonationError::InvalidBatchSize))
     );
+fn ids(env: &Env, list: &[u32]) -> soroban_sdk::Vec<u32> {
+    soroban_sdk::Vec::from_slice(env, list)
+}
+
+#[test]
+fn donor_total_rejects_unknown_campaign() {
+    let f = setup();
+    assert_eq!(
+        f.client.try_donor_total(&1, &f.donor),
+        Err(Ok(DonationError::CampaignNotFound))
+    );
+    let id = open_campaign(&f);
+    assert_eq!(
+        f.client.try_donor_total(&(id + 1), &f.donor),
+        Err(Ok(DonationError::CampaignNotFound))
+    );
+}
+
+#[test]
+fn donor_total_is_zero_for_real_campaign_without_gifts() {
+    let f = setup();
+    let id = open_campaign(&f);
+    assert_eq!(f.client.donor_total(&id, &f.donor), 0);
+    give(&f, id, 700);
+    assert_eq!(f.client.donor_total(&id, &f.donor), 700);
+    let stranger = Address::generate(&f.env);
+    assert_eq!(f.client.donor_total(&id, &stranger), 0);
+}
+
+#[test]
+fn campaigns_by_creator_lists_in_creation_order() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let bob = Address::generate(&f.env);
+    let a1 = open_campaign_by(&f, &alice);
+    let b1 = open_campaign_by(&f, &bob);
+    let a2 = open_campaign_by(&f, &alice);
+    let a3 = open_campaign_by(&f, &alice);
+
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &0, &10),
+        ids(&f.env, &[a1, a2, a3])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&bob, &0, &10),
+        ids(&f.env, &[b1])
+    );
+    let nobody = Address::generate(&f.env);
+    assert_eq!(f.client.campaigns_by_creator(&nobody, &0, &10).len(), 0);
+}
+
+#[test]
+fn campaigns_by_creator_pages() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let created = [(); 5].map(|_| open_campaign_by(&f, &alice));
+
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &0, &2),
+        ids(&f.env, &created[0..2])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &2, &2),
+        ids(&f.env, &created[2..4])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &4, &2),
+        ids(&f.env, &created[4..5])
+    );
+    assert_eq!(f.client.campaigns_by_creator(&alice, &5, &2).len(), 0);
+    assert_eq!(
+        f.client
+            .campaigns_by_creator(&alice, &u32::MAX, &u32::MAX)
+            .len(),
+        0
+    );
+    assert_eq!(f.client.campaigns_by_creator(&alice, &0, &0).len(), 0);
+}
+
+/// Writes `count` ids (1, 2, ...) straight into an index, so the cap can be
+/// tested without creating dozens of campaigns.
+fn seed_index(f: &Fixture, count_key: DataKey, item_key: impl Fn(u32) -> DataKey, count: u32) {
+    f.env.as_contract(&f.id, || {
+        let store = f.env.storage().persistent();
+        for n in 0..count {
+            store.set(&item_key(n), &(n + 1));
+        }
+        store.set(&count_key, &count);
+// -- Storage TTL -------------------------------------------------------------
+
+#[test]
+fn donate_extends_persistent_entry_ttls() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let receipt = f
+        .client
+        .donate(&f.donor, &id, &1_000, &String::from_str(&f.env, ""));
+
+    f.env.as_contract(&f.id, || {
+        let storage = f.env.storage().persistent();
+        assert!(
+            storage.get_ttl(&DataKey::Campaign(id)) >= TTL_EXTEND,
+            "campaign TTL must be extended to at least {TTL_EXTEND}"
+        );
+        assert!(
+            storage.get_ttl(&DataKey::Receipt(receipt)) >= TTL_EXTEND,
+            "receipt TTL must be extended to at least {TTL_EXTEND}"
+        );
+        assert!(
+            storage.get_ttl(&DataKey::DonorTotal(id, f.donor.clone())) >= TTL_EXTEND,
+            "donor total TTL must be extended to at least {TTL_EXTEND}"
+        );
+    });
+}
+
+#[test]
+fn campaigns_by_creator_caps_limit() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let total = MAX_PAGE_LIMIT + 3;
+    seed_index(
+        &f,
+        DataKey::CreatorCampaignCount(alice.clone()),
+        |n| DataKey::CreatorCampaign(alice.clone(), n),
+        total,
+    );
+    let page = f.client.campaigns_by_creator(&alice, &0, &u32::MAX);
+    assert_eq!(page.len(), MAX_PAGE_LIMIT);
+    assert_eq!(page.get(0), Some(1));
+    assert_eq!(page.get(MAX_PAGE_LIMIT - 1), Some(MAX_PAGE_LIMIT));
+    let page = f
+        .client
+        .campaigns_by_creator(&alice, &0, &(MAX_PAGE_LIMIT + 1));
+    assert_eq!(page.len(), MAX_PAGE_LIMIT);
+    let rest = f
+        .client
+        .campaigns_by_creator(&alice, &MAX_PAGE_LIMIT, &u32::MAX);
+    assert_eq!(rest, ids(&f.env, &[total - 2, total - 1, total]));
+}
+
+#[test]
+fn donor_campaigns_lists_each_campaign_once() {
+    let f = setup();
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign(&f);
+    let c3 = open_campaign(&f);
+    give(&f, c2, 10);
+    give(&f, c1, 10);
+    give(&f, c2, 10);
+    give(&f, c1, 10);
+    give(&f, c2, 10);
+
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &10),
+        ids(&f.env, &[c2, c1])
+    );
+    give(&f, c3, 10);
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &10),
+        ids(&f.env, &[c2, c1, c3])
+    );
+    let stranger = Address::generate(&f.env);
+    assert_eq!(f.client.donor_campaigns(&stranger, &0, &10).len(), 0);
+}
+
+#[test]
+fn donor_campaigns_pages() {
+    let f = setup();
+    let campaigns = [(); 4].map(|_| open_campaign(&f));
+    for id in campaigns {
+        give(&f, id, 1);
+    }
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &3),
+        ids(&f.env, &campaigns[0..3])
+    );
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &3, &3),
+        ids(&f.env, &campaigns[3..4])
+    );
+    assert_eq!(f.client.donor_campaigns(&f.donor, &4, &3).len(), 0);
+    assert_eq!(f.client.donor_campaigns(&f.donor, &0, &0).len(), 0);
+}
+
+#[test]
+fn donor_campaigns_caps_limit() {
+    let f = setup();
+    let total = MAX_PAGE_LIMIT + 2;
+    seed_index(
+        &f,
+        DataKey::DonorCampaignCount(f.donor.clone()),
+        |n| DataKey::DonorCampaign(f.donor.clone(), n),
+        total,
+    );
+    let first = f.client.donor_campaigns(&f.donor, &0, &u32::MAX);
+    assert_eq!(first.len(), MAX_PAGE_LIMIT);
+    assert_eq!(first.get(0), Some(1));
+    let rest = f
+        .client
+        .donor_campaigns(&f.donor, &MAX_PAGE_LIMIT, &MAX_PAGE_LIMIT);
+    assert_eq!(rest, ids(&f.env, &[total - 1, total]));
+}
+
+#[test]
+fn index_entries_get_the_same_ttl_as_other_persistent_keys() {
+    let f = setup();
+    let id = open_campaign(&f);
+    give(&f, id, 10);
+    use soroban_sdk::testutils::storage::Persistent as _;
+    f.env.as_contract(&f.id, || {
+        let store = f.env.storage().persistent();
+        let campaign_ttl = store.get_ttl(&DataKey::Campaign(id));
+        for key in [
+            DataKey::DonorCampaignCount(f.donor.clone()),
+            DataKey::DonorCampaign(f.donor.clone(), 0),
+            DataKey::CreatorCampaignCount(f.admin.clone()),
+            DataKey::CreatorCampaign(f.admin.clone(), 0),
+            DataKey::DonorTotal(id, f.donor.clone()),
+        ] {
+            assert_eq!(store.get_ttl(&key), campaign_ttl);
+        }
+        assert_eq!(campaign_ttl, TTL_EXTEND);
+fn create_campaign_extends_instance_ttl() {
+    let f = setup();
+    // Advance past the constructor's TTL threshold so the extension triggers.
+    f.env.ledger().set_sequence_number(505_000);
+    let id = open_campaign(&f);
+    assert_eq!(id, 1);
+
+    f.env.as_contract(&f.id, || {
+        let ttl = f.env.storage().instance().get_ttl();
+        assert!(
+            ttl >= TTL_EXTEND,
+            "instance TTL must be extended to at least {TTL_EXTEND}, got {ttl}"
+        );
+    });
 }
