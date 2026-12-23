@@ -502,6 +502,7 @@ fn error_codes_are_stable() {
         (DonationError::ReceiptNotFound, 12),
         (DonationError::SelfDonation, 13),
         (DonationError::TokenNotAllowed, 14),
+        (DonationError::BeneficiaryIsToken, 15),
     ];
     for (error, code) in expected {
         assert_eq!(error as u32, code, "{error:?} must stay #{code}");
@@ -544,6 +545,130 @@ fn fresh_contract_starts_with_zero_counts() {
     assert_eq!(f.client.campaign_count(), 0);
     assert_eq!(f.client.receipt_count(), 0);
     assert!(!f.client.is_paused());
+}
+
+#[test]
+fn create_campaign_rejects_beneficiary_equal_to_token() {
+    let f = setup();
+    // Using the token address as the beneficiary must be rejected.
+    assert_eq!(
+        f.client.try_create_campaign(
+            &f.admin,
+            &f.token, // beneficiary == token
+            &f.token,
+            &String::from_str(&f.env, "Bad campaign"),
+            &String::from_str(&f.env, ""),
+            &100_000,
+            &10_000,
+        ),
+        Err(Ok(DonationError::BeneficiaryIsToken))
+    );
+    assert_eq!(f.client.campaign_count(), 0);
+}
+
+#[test]
+fn donor_total_is_per_campaign() {
+    let f = setup();
+
+    // Create two campaigns.
+    let id1 = open_campaign(&f);
+    let id2 = open_campaign(&f);
+
+    // Donor gives only to campaign 1.
+    let memo = String::from_str(&f.env, "");
+    f.client.donate(&f.donor, &id1, &300, &memo);
+
+    // Totals are campaign-scoped.
+    assert_eq!(f.client.donor_total(&id1, &f.donor), 300);
+    assert_eq!(f.client.donor_total(&id2, &f.donor), 0);
+
+    // donor_count on each campaign reflects only its own donors.
+    assert_eq!(f.client.get_campaign(&id1).donor_count, 1);
+    assert_eq!(f.client.get_campaign(&id2).donor_count, 0);
+
+    // Now donate to campaign 2 as well.
+    f.client.donate(&f.donor, &id2, &500, &memo);
+
+    assert_eq!(f.client.donor_total(&id1, &f.donor), 300);
+    assert_eq!(f.client.donor_total(&id2, &f.donor), 500);
+    assert_eq!(f.client.get_campaign(&id1).donor_count, 1);
+    assert_eq!(f.client.get_campaign(&id2).donor_count, 1);
+}
+
+#[test]
+fn admin_can_close_campaign_it_did_not_create() {
+    let f = setup();
+
+    // A campaign created by a different address.
+    let creator = Address::generate(&f.env);
+    let id = f.client.create_campaign(
+        &creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "Creator campaign"),
+        &String::from_str(&f.env, ""),
+        &100_000,
+        &10_000,
+    );
+
+    // Admin (not the creator) closes the campaign.
+    f.client.close_campaign(&f.admin, &id);
+
+    // campaign_closed was published.
+    let expected = CampaignClosed {
+        campaign_id: id,
+        raised: 0,
+        version: EVENT_SCHEMA_VERSION,
+    }
+    .to_xdr(&f.env, &f.id);
+    assert_eq!(
+        f.env
+            .events()
+            .all()
+            .filter_by_contract(&f.id)
+            .events()
+            .last(),
+        Some(&expected)
+    );
+
+    // Further donations fail with CampaignClosed.
+    assert!(!f.client.get_campaign(&id).open);
+    assert_eq!(
+        f.client
+            .try_donate(&f.donor, &id, &10, &String::from_str(&f.env, "")),
+        Err(Ok(DonationError::CampaignClosed))
+    );
+}
+
+#[test]
+fn pause_does_not_block_close_or_reads() {
+    let f = setup();
+    let id = open_campaign(&f);
+
+    // Donate once so there is a receipt and a non-zero total.
+    let memo = String::from_str(&f.env, "");
+    f.client.donate(&f.donor, &id, &1_000, &memo);
+
+    // Pause the contract.
+    f.client.set_paused(&true);
+    assert!(f.client.is_paused());
+
+    // donate fails while paused.
+    assert_eq!(
+        f.client.try_donate(&f.donor, &id, &10, &memo),
+        Err(Ok(DonationError::Paused))
+    );
+
+    // close_campaign still works while paused.
+    f.client.close_campaign(&f.admin, &id);
+    assert!(!f.client.get_campaign(&id).open);
+
+    // Read-only views are unaffected by the pause flag.
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.raised, 1_000);
+    assert_eq!(f.client.campaign_count(), 1);
+    let r = f.client.get_receipt(&1);
+    assert_eq!(r.amount, 1_000);
 }
 
 #[soroban_sdk::contract]
