@@ -27,6 +27,7 @@ transparency.
 | `__constructor(admin)` | deployer | runs once at deploy |
 | `create_campaign(creator, beneficiary, token, title, description, goal, deadline)` | creator | returns campaign id |
 | `donate(donor, campaign_id, amount, memo)` | donor | returns receipt id |
+| `donate_many(donor, gifts, memo)` | donor | 1 to 5 `(campaign_id, amount)` gifts, all or nothing; returns receipt ids |
 | `close_campaign(caller, id)` | creator or admin | stops new donations |
 | `set_paused(paused)` | admin | emergency stop |
 | `allow_token(token)` | admin | lets new campaigns use `token` |
@@ -35,6 +36,10 @@ transparency.
 | `propose_creator(caller, id, new_creator)` | current creator | step 1 of two-step creator transfer |
 | `accept_creator(new_creator, id)` | proposed address | step 2; completes the transfer |
 | `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `campaign_uri`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
+| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
+| `campaign_totals(ids)` | none | read only; `(id, raised, donor_count, open)` for up to 50 ids, unknown ids skipped |
+| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only; `donor_total` fails with `CampaignNotFound` for an unknown campaign |
+| `campaigns_by_creator(creator, start, limit)`, `donor_campaigns(donor, start, limit)` | none | read only; paged campaign ids, `limit` capped at 50 |
 
 ## Events
 

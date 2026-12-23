@@ -34,8 +34,10 @@ invoke`.
    receipt to the transaction on Stellar Expert.
 3. **Admin is set at deploy time.** `__constructor(admin)` runs inside the
    deploy transaction, so no one can initialize the contract first.
-4. **Small surface.** There are three write paths (`create_campaign`,
-   `donate`, `close_campaign`) plus the admin pause. Each new one is a new
+4. **Small surface.** There are four write paths (`create_campaign`,
+   `donate`, `donate_many`, `close_campaign`) plus the admin pause.
+   `donate_many` runs the same per-gift code as `donate`, so it adds no new
+   accounting rules. Each new one is a new
    thing to audit, so features are added only when the app needs them.
 
 ## 3. Storage
@@ -53,6 +55,25 @@ invoke`.
 | `Receipt(id)` | persistent | `Receipt` | written once, never changed |
 | `DonorTotal(campaign, donor)` | persistent | `i128` | used to count unique donors |
 | `AllowedToken(token)` | persistent | `bool` | tokens new campaigns may use |
+| `CreatorCampaignCount(creator)` | persistent | `u32` | how many campaigns `creator` opened |
+| `CreatorCampaign(creator, n)` | persistent | `u32` | id of the `n`-th (0-based) campaign `creator` opened |
+| `DonorCampaignCount(donor)` | persistent | `u32` | how many distinct campaigns `donor` gave to |
+| `DonorCampaign(donor, n)` | persistent | `u32` | id of the `n`-th (0-based) campaign `donor` first gave to |
+
+The last four keys back the `campaigns_by_creator` and `donor_campaigns`
+views. Their storage cost:
+
+- `create_campaign` writes one `CreatorCampaign` entry and rewrites the
+  creator's count, so each campaign adds one small entry, plus one count entry
+  the first time an address creates a campaign.
+- `donate` writes one `DonorCampaign` entry and rewrites the donor's count only
+  on a donor's first gift to a campaign (the same moment `donor_count` grows).
+  Repeat gifts to the same campaign add nothing.
+- Each of these entries is about 130 bytes of key and value, a little smaller
+  than a `DonorTotal` entry, which is about 0.047 XLM of rent for a 30-day
+  extension at the rates in [`costs.md`](costs.md).
+- Reads are paged and capped at 50 ids (`MAX_PAGE_LIMIT`), so one view call
+  reads at most 51 entries however long the list grows.
 
 > **Storage layout change (introduced with #41):** `Campaign` is now stored as two separate entries — `CampaignInfo` (immutable fields) and `CampaignStats` (mutable totals) — so `donate` only reads and writes the small stats entry. `get_campaign` reconstructs the flat `Campaign` struct that clients already use. This is a **breaking storage change**: existing deployments must be redeployed or migrated; they cannot be upgraded in place.
 
@@ -134,6 +155,8 @@ number, so existing values are never renumbered.
 | 12 | ReceiptNotFound | unknown receipt id |
 | 13 | SelfDonation | donor is the campaign beneficiary |
 | 14 | TokenNotAllowed | `create_campaign` with a token not on the allowlist |
+| 15 | InvalidText | a control character in a title, description (newline allowed) or memo |
+| 16 | InvalidBatchSize | `donate_many` with 0 or more than 5 gifts, `campaign_totals` with more than 50 ids |
 | 15 | BeneficiaryIsToken | `create_campaign` when `beneficiary` equals `token` |
 | 16 | Overflow | `donate` when adding `amount` to `raised` would overflow `i128` |
 

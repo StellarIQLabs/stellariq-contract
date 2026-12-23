@@ -44,6 +44,14 @@ read campaign  ─►  build donate tx  ─►  simulate (prepareTransaction)
    On `FAILED` no funds moved, because the transfer and the receipt are in the
    same invocation.
 
+**Giving to several campaigns at once.** `donate_many(donor, gifts, memo)`
+takes 1 to 5 `(campaign_id, amount)` pairs (`Vec<(u32, i128)>`, each pair an
+ScVal tuple of u32 and i128) and one memo stored on every receipt. The donor
+signs once and pays one fee. Each gift goes through the same checks as
+`donate` and gets its own receipt and events. If any gift fails, the whole
+call reverts and nothing moves. On `SUCCESS` the return value is the list of
+receipt ids, in the order of `gifts`.
+
 ## 3. Amounts, XLM and stroops
 
 Contract amounts are `i128` values in the token's smallest unit. For native
@@ -104,6 +112,8 @@ donor can act on:
 | 10 | CampaignExpired | This campaign has ended |
 | 11 | TextTooLong | Shorten the message to 280 characters |
 | 13 | SelfDonation | The beneficiary cannot donate to their own campaign |
+| 15 | InvalidText | Remove line breaks, tabs and other control characters from the message |
+| 16 | InvalidBatchSize | Give to between 1 and 5 campaigns at a time |
 
 A balance shortfall fails inside the token contract, not the donations
 contract, so it does not have a `DonationError` code. Issue #19 tracks a
@@ -117,7 +127,38 @@ dedicated error for it.
 | Number of campaigns | `campaign_count()` |
 | One receipt | `get_receipt(id)` |
 | Total a donor gave to a campaign | `donor_total(campaign_id, donor)` |
+| Progress of many campaigns at once | `campaign_totals(ids)` |
 | Paused flag | `is_paused()` |
+
+**When to use `campaign_totals`.** A page that shows a progress bar for each
+of many campaigns, such as the home page, needs only the running totals, not
+the title, description or other fields. Instead of one `get_campaign`
+simulation per card, simulate one `campaign_totals(ids)` call with the ids on
+the page (at most 50; more fails with `InvalidBatchSize`, so split larger
+pages). It returns `(id, raised, donor_count, open)` for each id that exists,
+in the order given, and skips unknown ids instead of failing, so match results
+by id rather than by position. `open` is the stored flag: also compare the
+deadline from `get_campaign` (or the API) with the current time before
+showing a campaign as accepting donations. Use `get_campaign` when you need
+the full record for one campaign.
+| Campaigns an account created | `campaigns_by_creator(creator, start, limit)` |
+| Campaigns a wallet gave to ("My donations") | `donor_campaigns(donor, start, limit)` |
+| Paused flag | `is_paused()` |
+
+`donor_total` returns `0` only when the campaign exists and the donor has not
+given to it. An unknown campaign id fails with `Error(Contract, #8)`
+(`CampaignNotFound`), so a mistyped id is not shown as "gave nothing".
+
+`campaigns_by_creator` and `donor_campaigns` return campaign ids, oldest
+first, one page at a time:
+
+- `start` is the 0-based position in the list and `limit` the page size.
+  A `limit` above 50 (`MAX_PAGE_LIMIT`) is lowered to 50.
+- To read everything, start at `0` and add the number of ids returned to
+  `start` until a page comes back shorter than `limit`.
+- In `donor_campaigns` each campaign appears once, at the position of the
+  donor's first gift to it, however many times they gave. Pair it with
+  `donor_total(campaign_id, donor)` for the amount.
 
 For lists, history and statistics use the app API
 (`/v1/campaigns`, `/v1/campaigns/:id/donations`, `/v1/receipts/:id`), which is
@@ -128,4 +169,7 @@ fed by the indexer. Contract reads are best for confirming one value.
 - Amounts are converted with integer math (no floats) before building the tx.
 - The network passphrase comes from `getNetwork()`, not a constant.
 - The memo is trimmed to 280 bytes, measured in UTF-8 bytes rather than characters.
+- Titles and memos contain no control characters (bytes below 0x20 and 0x7f,
+  such as newlines and tabs); descriptions may contain newlines but no other
+  control characters. Emoji and accented letters are fine.
 - The receipt link points to `https://stellar.expert/explorer/<network>/tx/<hash>`.

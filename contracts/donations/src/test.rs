@@ -1,7 +1,9 @@
 use super::*;
 use soroban_sdk::Event as _;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{
+        storage::Instance as _, storage::Persistent as _, Address as _, Events as _, Ledger,
+    },
     token::{StellarAssetClient, TokenClient},
     Address, Env, String,
 };
@@ -238,6 +240,72 @@ fn pause_blocks_donations() {
     );
 }
 
+#[test]
+fn unpausing_restores_donations() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let memo = String::from_str(&f.env, "");
+
+    assert!(!f.client.is_paused());
+    f.client.set_paused(&true);
+    assert!(f.client.is_paused());
+    assert_eq!(
+        f.client.try_donate(&f.donor, &id, &10, &memo),
+        Err(Ok(DonationError::Paused))
+    );
+
+    f.client.set_paused(&false);
+    assert!(!f.client.is_paused());
+    assert_eq!(f.client.donate(&f.donor, &id, &10, &memo), 1);
+    assert_eq!(f.client.get_campaign(&id).raised, 10);
+    assert_eq!(f.client.receipt_count(), 1);
+}
+
+/// Minimal SEP-41 token that never overflows a balance, so a donation can
+/// push `campaign.raised` right up to `i128::MAX` and exercise `checked_add`.
+#[soroban_sdk::contract]
+struct UnlimitedToken;
+
+#[soroban_sdk::contractimpl]
+impl UnlimitedToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+}
+
+#[test]
+fn overflowing_campaign_total_is_rejected_without_changing_state() {
+    let f = setup();
+    let token = f.env.register(UnlimitedToken, ());
+    f.client.allow_token(&token);
+    let id = f.client.create_campaign(
+        &f.admin,
+        &f.charity,
+        &token,
+        &String::from_str(&f.env, "Huge goal"),
+        &String::from_str(&f.env, ""),
+        &i128::MAX,
+        &10_000,
+    );
+    let first_donor = Address::generate(&f.env);
+    let second_donor = Address::generate(&f.env);
+    let memo = String::from_str(&f.env, "");
+    let first = i128::MAX - 10;
+
+    assert_eq!(f.client.donate(&first_donor, &id, &first, &memo), 1);
+
+    // raised + 11 overflows i128::MAX.
+    assert_eq!(
+        f.client.try_donate(&second_donor, &id, &11, &memo),
+        Err(Ok(DonationError::InvalidAmount))
+    );
+
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.raised, first);
+    assert_eq!(c.donation_count, 1);
+    assert_eq!(c.donor_count, 1);
+    assert_eq!(f.client.receipt_count(), 1);
+    assert_eq!(f.client.donor_total(&id, &second_donor), 0);
+}
+
 // -- Token allowlist ------------------------------------------------------
 
 fn new_token(f: &Fixture) -> Address {
@@ -434,6 +502,8 @@ fn error_codes_are_stable() {
         (DonationError::ReceiptNotFound, 12),
         (DonationError::SelfDonation, 13),
         (DonationError::TokenNotAllowed, 14),
+        (DonationError::InvalidText, 15),
+        (DonationError::InvalidBatchSize, 16),
         (DonationError::BeneficiaryIsToken, 15),
         (DonationError::Overflow, 16),
     ];
@@ -853,4 +923,602 @@ fn contract_account_can_donate() {
         TokenClient::new(&f.env, &f.token).balance(&f.charity),
         2_000
     );
+}
+
+fn gifts(env: &Env, list: &[(u32, i128)]) -> soroban_sdk::Vec<(u32, i128)> {
+    soroban_sdk::Vec::from_slice(env, list)
+}
+
+fn open_campaign_for(f: &Fixture, beneficiary: &Address, goal: i128) -> u32 {
+    f.client.create_campaign(
+        &f.admin,
+        beneficiary,
+        &f.token,
+        &String::from_str(&f.env, "Shelter"),
+        &String::from_str(&f.env, ""),
+        &goal,
+fn open_campaign_by(f: &Fixture, creator: &Address) -> u32 {
+    f.client.create_campaign(
+        creator,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "School meals"),
+        &String::from_str(&f.env, ""),
+        &1_000,
+        &10_000,
+    )
+}
+
+fn donation_events(f: &Fixture) -> usize {
+    let topic = soroban_sdk::xdr::ScVal::Symbol("donation_made".try_into().unwrap());
+    f.env
+        .events()
+        .all()
+        .filter_by_contract(&f.id)
+        .events()
+        .iter()
+        .filter(|e| match &e.body {
+            soroban_sdk::xdr::ContractEventBody::V0(v0) => v0.topics.first() == Some(&topic),
+        })
+        .count()
+}
+
+#[test]
+fn donate_many_records_each_gift_with_its_own_receipt() {
+    let f = setup();
+    let other = Address::generate(&f.env);
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign_for(&f, &other, 300);
+    let memo = String::from_str(&f.env, "split gift");
+
+    let receipts = f.client.donate_many(
+        &f.donor,
+        &gifts(&f.env, &[(c1, 100), (c2, 300), (c1, 50)]),
+        &memo,
+    );
+    assert_eq!(receipts, soroban_sdk::Vec::from_slice(&f.env, &[1, 2, 3]));
+    assert_eq!(f.client.receipt_count(), 3);
+
+    let token = TokenClient::new(&f.env, &f.token);
+    assert_eq!(token.balance(&f.charity), 150);
+    assert_eq!(token.balance(&other), 300);
+    assert_eq!(token.balance(&f.donor), 1_000_000 - 450);
+    assert_eq!(token.balance(&f.id), 0);
+
+    let r = f.client.get_receipt(&2);
+    assert_eq!(
+        (r.campaign_id, r.amount, r.donor.clone()),
+        (c2, 300, f.donor.clone())
+    );
+    assert_eq!(r.memo, memo);
+    assert_eq!(f.client.get_receipt(&3).campaign_id, c1);
+
+    let first = f.client.get_campaign(&c1);
+    assert_eq!(
+        (first.raised, first.donor_count, first.donation_count),
+        (150, 1, 2)
+    );
+    assert_eq!(f.client.donor_total(&c1, &f.donor), 150);
+}
+
+#[test]
+fn donate_many_publishes_events_for_every_gift() {
+    let f = setup();
+    let other = Address::generate(&f.env);
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign_for(&f, &other, 300);
+    f.client.donate_many(
+        &f.donor,
+        &gifts(&f.env, &[(c1, 100), (c2, 300)]),
+        &String::from_str(&f.env, ""),
+    );
+    assert_eq!(donation_events(&f), 2);
+    // The second gift meets c2's goal.
+    assert_eq!(goal_events(&f), 1);
+}
+
+#[test]
+fn donate_many_is_all_or_nothing() {
+    let f = setup();
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign(&f);
+    f.client.close_campaign(&f.admin, &c2);
+    let memo = String::from_str(&f.env, "");
+
+    let cases = [
+        (
+            gifts(&f.env, &[(c1, 100), (c2, 100)]),
+            DonationError::CampaignClosed,
+        ),
+        (
+            gifts(&f.env, &[(c1, 100), (99, 100)]),
+            DonationError::CampaignNotFound,
+        ),
+        (
+            gifts(&f.env, &[(c1, 100), (c1, 0)]),
+            DonationError::InvalidAmount,
+        ),
+    ];
+    for (batch, expected) in cases {
+        assert_eq!(
+            f.client.try_donate_many(&f.donor, &batch, &memo),
+            Err(Ok(expected))
+        );
+    }
+
+    // The valid first gift of each batch was rolled back with the rest.
+    let token = TokenClient::new(&f.env, &f.token);
+    assert_eq!(token.balance(&f.donor), 1_000_000);
+    assert_eq!(token.balance(&f.charity), 0);
+    assert_eq!(f.client.receipt_count(), 0);
+    assert_eq!(f.client.get_campaign(&c1).raised, 0);
+    assert_eq!(f.client.donor_total(&c1, &f.donor), 0);
+}
+
+#[test]
+fn donate_many_runs_the_donate_checks() {
+    let f = setup();
+    let c1 = open_campaign(&f);
+    let memo = String::from_str(&f.env, "");
+    // The beneficiary cannot give to its own campaign.
+    StellarAssetClient::new(&f.env, &f.token).mint(&f.charity, &1_000);
+    assert_eq!(
+        f.client
+            .try_donate_many(&f.charity, &gifts(&f.env, &[(c1, 10)]), &memo),
+        Err(Ok(DonationError::SelfDonation))
+    );
+    // Memo checks apply.
+    let bad_memo = String::from_str(&f.env, "line\nbreak");
+    assert_eq!(
+        f.client
+            .try_donate_many(&f.donor, &gifts(&f.env, &[(c1, 10)]), &bad_memo),
+        Err(Ok(DonationError::InvalidText))
+    );
+    // Expired campaigns are rejected.
+    f.env.ledger().set_timestamp(10_001);
+    assert_eq!(
+        f.client
+            .try_donate_many(&f.donor, &gifts(&f.env, &[(c1, 10)]), &memo),
+        Err(Ok(DonationError::CampaignExpired))
+    );
+    // Paused contract rejects the whole batch.
+    f.env.ledger().set_timestamp(1_000);
+    f.client.set_paused(&true);
+    assert_eq!(
+        f.client
+            .try_donate_many(&f.donor, &gifts(&f.env, &[(c1, 10)]), &memo),
+        Err(Ok(DonationError::Paused))
+    );
+}
+
+#[test]
+fn donate_many_rejects_empty_and_oversized_batches() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let memo = String::from_str(&f.env, "");
+    assert_eq!(
+        f.client
+            .try_donate_many(&f.donor, &gifts(&f.env, &[]), &memo),
+        Err(Ok(DonationError::InvalidBatchSize))
+    );
+    let too_many = gifts(&f.env, &[(id, 1); MAX_GIFTS as usize + 1]);
+    assert_eq!(
+        f.client.try_donate_many(&f.donor, &too_many, &memo),
+        Err(Ok(DonationError::InvalidBatchSize))
+    );
+    assert_eq!(f.client.receipt_count(), 0);
+}
+
+#[test]
+fn donate_many_requires_donor_auth() {
+    let f = setup();
+    let id = open_campaign(&f);
+    f.client.donate_many(
+        &f.donor,
+        &gifts(&f.env, &[(id, 5)]),
+        &String::from_str(&f.env, ""),
+    );
+    let auths = f.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, f.donor);
+}
+
+#[test]
+fn donate_many_budget_at_the_cap() {
+    extern crate std;
+    // Stellar Mainnet per-transaction limits, as snapshotted by soroban-sdk 27
+    // (`InvocationResourceLimits::mainnet()`, 2026-07-10). The SDK also
+    // enforces these on every test invocation, so the call below would fail
+    // if it went over.
+    const MAX_INSTRUCTIONS: i64 = 400_000_000;
+    const MAX_MEM_BYTES: i64 = 41_943_040;
+    const MAX_WRITE_ENTRIES: u32 = 200;
+    const MAX_LEDGER_ENTRIES: u32 = 400;
+    const MAX_WRITE_BYTES: u32 = 132_096;
+    const MAX_EVENTS_BYTES: u32 = 16_384;
+
+    let f = setup();
+    let memo = String::from_str(&f.env, "a memo stored on every one of the five receipts");
+    // Five distinct campaigns and beneficiaries, all first-time gifts that
+    // each reach the goal: the most storage and events a capped call writes.
+    let mut batch = soroban_sdk::Vec::new(&f.env);
+    for _ in 0..MAX_GIFTS {
+        let beneficiary = Address::generate(&f.env);
+        batch.push_back((open_campaign_for(&f, &beneficiary, 1_000), 1_000));
+    }
+    assert_eq!(batch.len(), MAX_GIFTS);
+
+    f.client.donate_many(&f.donor, &batch, &memo);
+    let used = f.env.cost_estimate().resources();
+    let entries = used.disk_read_entries + used.memory_read_entries + used.write_entries;
+    std::println!(
+        "donate_many x{MAX_GIFTS}: {} instructions, {} mem bytes, {} write entries, \
+         {entries} ledger entries, {} write bytes, {} event bytes",
+        used.instructions,
+        used.mem_bytes,
+        used.write_entries,
+        used.write_bytes,
+        used.contract_events_size_bytes,
+    );
+    assert!(used.instructions < MAX_INSTRUCTIONS);
+    assert!(used.mem_bytes < MAX_MEM_BYTES);
+    assert!(used.write_entries <= MAX_WRITE_ENTRIES);
+    assert!(entries <= MAX_LEDGER_ENTRIES);
+    assert!(used.write_bytes <= MAX_WRITE_BYTES);
+    assert!(used.contract_events_size_bytes <= MAX_EVENTS_BYTES);
+    assert_eq!(f.client.receipt_count(), MAX_GIFTS as u64);
+}
+
+#[test]
+fn control_characters_are_rejected_in_text_fields() {
+    let f = setup();
+    let ok = String::from_str(&f.env, "Food bank");
+    let empty = String::from_str(&f.env, "");
+    let create = |title: &String, desc: &String| {
+        f.client
+            .try_create_campaign(&f.admin, &f.charity, &f.token, title, desc, &10, &10_000)
+    };
+    for bad in [
+        "tab\there",
+        "new\nline",
+        "bell\u{7}",
+        "nul\0",
+        "esc\u{1b}[31m",
+        "del\u{7f}",
+        "cr\r",
+    ] {
+        let bad = String::from_str(&f.env, bad);
+        assert_eq!(create(&bad, &empty), Err(Ok(DonationError::InvalidText)));
+        assert_eq!(
+            f.client.try_donate(&f.donor, &1, &5, &bad),
+            Err(Ok(DonationError::InvalidText))
+        );
+    }
+    for bad in ["tab\there", "bell\u{7}", "nul\0", "del\u{7f}", "cr\r\n"] {
+        let bad = String::from_str(&f.env, bad);
+        assert_eq!(create(&ok, &bad), Err(Ok(DonationError::InvalidText)));
+    }
+    assert_eq!(f.client.campaign_count(), 0);
+}
+
+#[test]
+fn newline_is_allowed_only_in_the_description() {
+    let f = setup();
+    let id = f.client.create_campaign(
+        &f.admin,
+        &f.charity,
+        &f.token,
+        &String::from_str(&f.env, "Winter coats"),
+        &String::from_str(&f.env, "Line one\nLine two\n\nLine four"),
+        &10,
+        &10_000,
+    );
+    assert_eq!(
+        f.client.get_campaign(&id).description,
+        String::from_str(&f.env, "Line one\nLine two\n\nLine four")
+    );
+}
+
+#[test]
+fn normal_utf8_text_still_passes() {
+    let f = setup();
+    let title = String::from_str(&f.env, "Café für Kinder 🎒 – São Paulo");
+    let desc = String::from_str(
+        &f.env,
+        "Ñandú, naïve, Ελληνικά, 日本語, emoji 🙏🏽 and symbols: ~!@#$%^&*()",
+    );
+    let id = f
+        .client
+        .create_campaign(&f.admin, &f.charity, &f.token, &title, &desc, &10, &10_000);
+    assert_eq!(f.client.get_campaign(&id).title, title);
+    let memo = String::from_str(&f.env, "Merci beaucoup ❤️ — ¡gracias!");
+    let r = f.client.donate(&f.donor, &id, &5, &memo);
+    assert_eq!(f.client.get_receipt(&r).memo, memo);
+}
+
+#[test]
+fn length_is_checked_before_content() {
+    let f = setup();
+    let long_bad = String::from_str(&f.env, &"\n".repeat(MAX_TITLE_LEN as usize + 1));
+    let desc = String::from_str(&f.env, "");
+    assert_eq!(
+        f.client
+            .try_create_campaign(&f.admin, &f.charity, &f.token, &long_bad, &desc, &10, &10_000),
+        Err(Ok(DonationError::TextTooLong))
+    );
+}
+
+#[test]
+fn campaign_totals_returns_known_campaigns_in_order() {
+    let f = setup();
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign(&f);
+    give(&f, c2, 40);
+    give(&f, c2, 60);
+    f.client.close_campaign(&f.admin, &c1);
+
+    let totals = f
+        .client
+        .campaign_totals(&soroban_sdk::Vec::from_slice(&f.env, &[c2, 77, c1, 0, c2]));
+    assert_eq!(
+        totals,
+        soroban_sdk::Vec::from_slice(
+            &f.env,
+            &[(c2, 100, 1, true), (c1, 0, 0, false), (c2, 100, 1, true)]
+        )
+    );
+    assert_eq!(
+        f.client
+            .campaign_totals(&soroban_sdk::Vec::from_slice(&f.env, &[])),
+        soroban_sdk::Vec::new(&f.env)
+    );
+}
+
+#[test]
+fn campaign_totals_caps_ids() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let at_cap = soroban_sdk::Vec::from_slice(&f.env, &[id; MAX_TOTALS_IDS as usize]);
+    assert_eq!(f.client.campaign_totals(&at_cap).len(), MAX_TOTALS_IDS);
+    let over = soroban_sdk::Vec::from_slice(&f.env, &[id; MAX_TOTALS_IDS as usize + 1]);
+    assert_eq!(
+        f.client.try_campaign_totals(&over),
+        Err(Ok(DonationError::InvalidBatchSize))
+    );
+fn ids(env: &Env, list: &[u32]) -> soroban_sdk::Vec<u32> {
+    soroban_sdk::Vec::from_slice(env, list)
+}
+
+#[test]
+fn donor_total_rejects_unknown_campaign() {
+    let f = setup();
+    assert_eq!(
+        f.client.try_donor_total(&1, &f.donor),
+        Err(Ok(DonationError::CampaignNotFound))
+    );
+    let id = open_campaign(&f);
+    assert_eq!(
+        f.client.try_donor_total(&(id + 1), &f.donor),
+        Err(Ok(DonationError::CampaignNotFound))
+    );
+}
+
+#[test]
+fn donor_total_is_zero_for_real_campaign_without_gifts() {
+    let f = setup();
+    let id = open_campaign(&f);
+    assert_eq!(f.client.donor_total(&id, &f.donor), 0);
+    give(&f, id, 700);
+    assert_eq!(f.client.donor_total(&id, &f.donor), 700);
+    let stranger = Address::generate(&f.env);
+    assert_eq!(f.client.donor_total(&id, &stranger), 0);
+}
+
+#[test]
+fn campaigns_by_creator_lists_in_creation_order() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let bob = Address::generate(&f.env);
+    let a1 = open_campaign_by(&f, &alice);
+    let b1 = open_campaign_by(&f, &bob);
+    let a2 = open_campaign_by(&f, &alice);
+    let a3 = open_campaign_by(&f, &alice);
+
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &0, &10),
+        ids(&f.env, &[a1, a2, a3])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&bob, &0, &10),
+        ids(&f.env, &[b1])
+    );
+    let nobody = Address::generate(&f.env);
+    assert_eq!(f.client.campaigns_by_creator(&nobody, &0, &10).len(), 0);
+}
+
+#[test]
+fn campaigns_by_creator_pages() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let created = [(); 5].map(|_| open_campaign_by(&f, &alice));
+
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &0, &2),
+        ids(&f.env, &created[0..2])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &2, &2),
+        ids(&f.env, &created[2..4])
+    );
+    assert_eq!(
+        f.client.campaigns_by_creator(&alice, &4, &2),
+        ids(&f.env, &created[4..5])
+    );
+    assert_eq!(f.client.campaigns_by_creator(&alice, &5, &2).len(), 0);
+    assert_eq!(
+        f.client
+            .campaigns_by_creator(&alice, &u32::MAX, &u32::MAX)
+            .len(),
+        0
+    );
+    assert_eq!(f.client.campaigns_by_creator(&alice, &0, &0).len(), 0);
+}
+
+/// Writes `count` ids (1, 2, ...) straight into an index, so the cap can be
+/// tested without creating dozens of campaigns.
+fn seed_index(f: &Fixture, count_key: DataKey, item_key: impl Fn(u32) -> DataKey, count: u32) {
+    f.env.as_contract(&f.id, || {
+        let store = f.env.storage().persistent();
+        for n in 0..count {
+            store.set(&item_key(n), &(n + 1));
+        }
+        store.set(&count_key, &count);
+// -- Storage TTL -------------------------------------------------------------
+
+#[test]
+fn donate_extends_persistent_entry_ttls() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let receipt = f
+        .client
+        .donate(&f.donor, &id, &1_000, &String::from_str(&f.env, ""));
+
+    f.env.as_contract(&f.id, || {
+        let storage = f.env.storage().persistent();
+        assert!(
+            storage.get_ttl(&DataKey::Campaign(id)) >= TTL_EXTEND,
+            "campaign TTL must be extended to at least {TTL_EXTEND}"
+        );
+        assert!(
+            storage.get_ttl(&DataKey::Receipt(receipt)) >= TTL_EXTEND,
+            "receipt TTL must be extended to at least {TTL_EXTEND}"
+        );
+        assert!(
+            storage.get_ttl(&DataKey::DonorTotal(id, f.donor.clone())) >= TTL_EXTEND,
+            "donor total TTL must be extended to at least {TTL_EXTEND}"
+        );
+    });
+}
+
+#[test]
+fn campaigns_by_creator_caps_limit() {
+    let f = setup();
+    let alice = Address::generate(&f.env);
+    let total = MAX_PAGE_LIMIT + 3;
+    seed_index(
+        &f,
+        DataKey::CreatorCampaignCount(alice.clone()),
+        |n| DataKey::CreatorCampaign(alice.clone(), n),
+        total,
+    );
+    let page = f.client.campaigns_by_creator(&alice, &0, &u32::MAX);
+    assert_eq!(page.len(), MAX_PAGE_LIMIT);
+    assert_eq!(page.get(0), Some(1));
+    assert_eq!(page.get(MAX_PAGE_LIMIT - 1), Some(MAX_PAGE_LIMIT));
+    let page = f
+        .client
+        .campaigns_by_creator(&alice, &0, &(MAX_PAGE_LIMIT + 1));
+    assert_eq!(page.len(), MAX_PAGE_LIMIT);
+    let rest = f
+        .client
+        .campaigns_by_creator(&alice, &MAX_PAGE_LIMIT, &u32::MAX);
+    assert_eq!(rest, ids(&f.env, &[total - 2, total - 1, total]));
+}
+
+#[test]
+fn donor_campaigns_lists_each_campaign_once() {
+    let f = setup();
+    let c1 = open_campaign(&f);
+    let c2 = open_campaign(&f);
+    let c3 = open_campaign(&f);
+    give(&f, c2, 10);
+    give(&f, c1, 10);
+    give(&f, c2, 10);
+    give(&f, c1, 10);
+    give(&f, c2, 10);
+
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &10),
+        ids(&f.env, &[c2, c1])
+    );
+    give(&f, c3, 10);
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &10),
+        ids(&f.env, &[c2, c1, c3])
+    );
+    let stranger = Address::generate(&f.env);
+    assert_eq!(f.client.donor_campaigns(&stranger, &0, &10).len(), 0);
+}
+
+#[test]
+fn donor_campaigns_pages() {
+    let f = setup();
+    let campaigns = [(); 4].map(|_| open_campaign(&f));
+    for id in campaigns {
+        give(&f, id, 1);
+    }
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &0, &3),
+        ids(&f.env, &campaigns[0..3])
+    );
+    assert_eq!(
+        f.client.donor_campaigns(&f.donor, &3, &3),
+        ids(&f.env, &campaigns[3..4])
+    );
+    assert_eq!(f.client.donor_campaigns(&f.donor, &4, &3).len(), 0);
+    assert_eq!(f.client.donor_campaigns(&f.donor, &0, &0).len(), 0);
+}
+
+#[test]
+fn donor_campaigns_caps_limit() {
+    let f = setup();
+    let total = MAX_PAGE_LIMIT + 2;
+    seed_index(
+        &f,
+        DataKey::DonorCampaignCount(f.donor.clone()),
+        |n| DataKey::DonorCampaign(f.donor.clone(), n),
+        total,
+    );
+    let first = f.client.donor_campaigns(&f.donor, &0, &u32::MAX);
+    assert_eq!(first.len(), MAX_PAGE_LIMIT);
+    assert_eq!(first.get(0), Some(1));
+    let rest = f
+        .client
+        .donor_campaigns(&f.donor, &MAX_PAGE_LIMIT, &MAX_PAGE_LIMIT);
+    assert_eq!(rest, ids(&f.env, &[total - 1, total]));
+}
+
+#[test]
+fn index_entries_get_the_same_ttl_as_other_persistent_keys() {
+    let f = setup();
+    let id = open_campaign(&f);
+    give(&f, id, 10);
+    use soroban_sdk::testutils::storage::Persistent as _;
+    f.env.as_contract(&f.id, || {
+        let store = f.env.storage().persistent();
+        let campaign_ttl = store.get_ttl(&DataKey::Campaign(id));
+        for key in [
+            DataKey::DonorCampaignCount(f.donor.clone()),
+            DataKey::DonorCampaign(f.donor.clone(), 0),
+            DataKey::CreatorCampaignCount(f.admin.clone()),
+            DataKey::CreatorCampaign(f.admin.clone(), 0),
+            DataKey::DonorTotal(id, f.donor.clone()),
+        ] {
+            assert_eq!(store.get_ttl(&key), campaign_ttl);
+        }
+        assert_eq!(campaign_ttl, TTL_EXTEND);
+fn create_campaign_extends_instance_ttl() {
+    let f = setup();
+    // Advance past the constructor's TTL threshold so the extension triggers.
+    f.env.ledger().set_sequence_number(505_000);
+    let id = open_campaign(&f);
+    assert_eq!(id, 1);
+
+    f.env.as_contract(&f.id, || {
+        let ttl = f.env.storage().instance().get_ttl();
+        assert!(
+            ttl >= TTL_EXTEND,
+            "instance TTL must be extended to at least {TTL_EXTEND}, got {ttl}"
+        );
+    });
 }

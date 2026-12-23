@@ -1,4 +1,10 @@
 #![no_std]
+// `docs/security-review.md` promises no `unwrap`, `expect` or `panic!` in
+// contract code. These lints enforce it; test code is exempt.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! StellarIQ Give - transparent charity donations on Stellar.
 //!
@@ -15,8 +21,23 @@
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token::TokenClient,
-    Address, Env, String,
+    Address, Env, String, Vec,
+    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
+    token::TokenClient, Address, Env, String, Vec,
 };
+
+// Key and value metadata stored in the WASM's `contractmetav0` section. Read it
+// with `stellar contract info meta --wasm <path>` or `--id <contract id>`.
+contractmeta!(key = "name", val = "StellarIQ Give donations");
+contractmeta!(
+    key = "desc",
+    val = "Non-custodial charity donations with on-chain receipts"
+);
+contractmeta!(
+    key = "source_repo",
+    val = "https://github.com/StellarIQLabs/stellariq-contract"
+);
+contractmeta!(key = "version", val = env!("CARGO_PKG_VERSION"));
 
 #[cfg(test)]
 mod test;
@@ -25,6 +46,13 @@ pub const EVENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TITLE_LEN: u32 = 80;
 pub const MAX_TEXT_LEN: u32 = 280;
 pub const MAX_URI_LEN: u32 = 200;
+/// Most gifts one `donate_many` call accepts.
+pub const MAX_GIFTS: u32 = 5;
+/// Most campaign ids one `campaign_totals` call accepts.
+pub const MAX_TOTALS_IDS: u32 = 50;
+/// Most ids a paged list view (`campaigns_by_creator`, `donor_campaigns`)
+/// returns in one call. A larger `limit` is lowered to this value.
+pub const MAX_PAGE_LIMIT: u32 = 50;
 
 /// Contract error codes. Clients match on the number (`Error(Contract, #N)`),
 /// so this list is append only: never renumber or reuse a value.
@@ -60,6 +88,10 @@ pub enum DonationError {
     SelfDonation = 13,
     /// Returned by `create_campaign` when the token is not on the allowlist.
     TokenNotAllowed = 14,
+    /// Returned when a title, description or memo contains a control character.
+    InvalidText = 15,
+    /// Returned by `donate_many` or `campaign_totals` for a batch of the wrong size.
+    InvalidBatchSize = 16,
     /// Returned by `create_campaign` when `beneficiary` equals `token`.
     /// Sending a token to its own contract address is unrecoverable.
     BeneficiaryIsToken = 15,
@@ -225,6 +257,14 @@ enum DataKey {
     Receipt(u64),
     DonorTotal(u32, Address),
     AllowedToken(Address),
+    /// Number of campaigns an address has created.
+    CreatorCampaignCount(Address),
+    /// The n-th (0-based) campaign id an address created.
+    CreatorCampaign(Address, u32),
+    /// Number of distinct campaigns an address has donated to.
+    DonorCampaignCount(Address),
+    /// The n-th (0-based) campaign id an address first donated to.
+    DonorCampaign(Address, u32),
 }
 
 const TTL_THRESHOLD: u32 = 17_280;
@@ -420,6 +460,8 @@ impl Donations {
     /// * `InvalidDeadline` if `deadline` is not in the future.
     /// * `TextTooLong` if the title is empty or too long, or the description
     ///   is too long.
+    /// * `InvalidText` if the title contains a control character, or the
+    ///   description contains one other than a newline.
     /// * `TokenNotAllowed` if `token` is not on the allowlist.
     /// * `BeneficiaryIsToken` if `beneficiary` equals `token`.
     ///
@@ -445,9 +487,11 @@ impl Donations {
         if deadline <= now {
             return Err(DonationError::InvalidDeadline);
         }
-        if title.is_empty() || title.len() > MAX_TITLE_LEN || description.len() > MAX_TEXT_LEN {
+        if title.is_empty() {
             return Err(DonationError::TextTooLong);
         }
+        check_text(&title, MAX_TITLE_LEN, false)?;
+        check_text(&description, MAX_TEXT_LEN, true)?;
         if !Self::is_token_allowed(env.clone(), token.clone()) {
             return Err(DonationError::TokenNotAllowed);
         }
@@ -475,6 +519,13 @@ impl Donations {
         };
         Self::put_campaign_info(&env, &info);
         Self::put_campaign_stats(&env, id, &stats);
+        Self::put_campaign(&env, &campaign);
+        Self::append_index(
+            &env,
+            DataKey::CreatorCampaignCount(creator.clone()),
+            |n| DataKey::CreatorCampaign(creator.clone(), n),
+            id,
+        );
         env.storage().instance().set(&DataKey::CampaignCount, &id);
         env.storage()
             .instance()
@@ -605,6 +656,7 @@ impl Donations {
     /// * `InvalidAmount` if `amount` is 0 or negative.
     /// * `Overflow` if adding `amount` to the campaign total would overflow `i128`.
     /// * `TextTooLong` if `memo` is too long.
+    /// * `InvalidText` if `memo` contains a control character.
     /// * `CampaignNotFound` if no campaign has `campaign_id`.
     /// * `CampaignClosed` if the campaign is closed.
     /// * `CampaignExpired` if the ledger time is later than the deadline.
@@ -629,6 +681,63 @@ impl Donations {
     ) -> Result<u64, DonationError> {
         Self::ensure_live(&env)?;
         donor.require_auth();
+        Self::record_gift(env, donor, campaign_id, amount, memo)
+    }
+
+    /// Gives to several campaigns with one signature. Each gift runs the
+    /// `donate` checks and gets its own receipt and events. If any gift
+    /// fails, the whole call reverts.
+    ///
+    /// # Arguments
+    /// * `donor` - account giving the funds.
+    /// * `gifts` - 1 to `MAX_GIFTS` (5) `(campaign_id, amount)` pairs.
+    /// * `memo` - up to 280 bytes, stored on every receipt.
+    ///
+    /// # Auth
+    /// `donor` must sign.
+    ///
+    /// # Errors
+    /// * `InvalidBatchSize` if `gifts` is empty or has more than 5 entries.
+    /// * Any `donate` error, for the first gift that fails.
+    ///
+    /// # Events
+    /// Those of `donate`, for every gift.
+    ///
+    /// Returns the receipt ids, in the order of `gifts`.
+    pub fn donate_many(
+        env: Env,
+        donor: Address,
+        gifts: Vec<(u32, i128)>,
+        memo: String,
+    ) -> Result<Vec<u64>, DonationError> {
+        if gifts.is_empty() || gifts.len() > MAX_GIFTS {
+            return Err(DonationError::InvalidBatchSize);
+        }
+        Self::ensure_live(&env)?;
+        donor.require_auth();
+        let mut receipts = Vec::new(&env);
+        for (campaign_id, amount) in gifts.iter() {
+            let receipt_id = Self::record_gift(
+                env.clone(),
+                donor.clone(),
+                campaign_id,
+                amount,
+                memo.clone(),
+            )?;
+            receipts.push_back(receipt_id);
+        }
+        Ok(receipts)
+    }
+
+    /// Checks one gift, moves the funds and records it. The caller has
+    /// already checked the pause flag and the donor's authorization.
+    fn record_gift(
+        env: Env,
+        donor: Address,
+        campaign_id: u32,
+        amount: i128,
+        memo: String,
+    ) -> Result<u64, DonationError> {
         if amount <= 0 {
             return Err(DonationError::InvalidAmount);
         }
@@ -638,6 +747,9 @@ impl Donations {
         let info = Self::get_campaign_info(&env, campaign_id)?;
         let mut stats = Self::get_campaign_stats(&env, campaign_id)?;
         if !stats.open {
+        check_text(&memo, MAX_TEXT_LEN, false)?;
+        let mut c = Self::get_campaign(env.clone(), campaign_id)?;
+        if !c.open {
             return Err(DonationError::CampaignClosed);
         }
         if env.ledger().timestamp() > info.deadline {
@@ -653,6 +765,13 @@ impl Donations {
         let prev: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
         if prev == 0 {
             stats.donor_count += 1;
+            c.donor_count += 1;
+            Self::append_index(
+                &env,
+                DataKey::DonorCampaignCount(donor.clone()),
+                |n| DataKey::DonorCampaign(donor.clone(), n),
+                campaign_id,
+            );
         }
         let new_total = prev.checked_add(amount).ok_or(DonationError::Overflow)?;
         env.storage().persistent().set(&total_key, &new_total);
@@ -746,7 +865,7 @@ impl Donations {
     }
 
     /// Returns the total `donor` has given to a campaign, or 0 if they have
-    /// given nothing.
+    /// given nothing to a campaign that exists.
     ///
     /// # Arguments
     /// * `campaign_id` - campaign id.
@@ -756,15 +875,105 @@ impl Donations {
     /// None, read only.
     ///
     /// # Errors
+    /// * `CampaignNotFound` if no campaign has `campaign_id`.
+    ///
+    /// # Events
+    /// None.
+    pub fn donor_total(env: Env, campaign_id: u32, donor: Address) -> Result<i128, DonationError> {
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Campaign(campaign_id))
+        {
+            return Err(DonationError::CampaignNotFound);
+        }
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&DataKey::DonorTotal(campaign_id, donor))
+            .unwrap_or(0))
+    }
+
+    /// Returns the ids of the campaigns `creator` opened, oldest first.
+    ///
+    /// # Arguments
+    /// * `creator` - campaign creator.
+    /// * `start` - 0-based position to start from.
+    /// * `limit` - page size, capped at `MAX_PAGE_LIMIT` (50).
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
     /// None.
     ///
     /// # Events
     /// None.
-    pub fn donor_total(env: Env, campaign_id: u32, donor: Address) -> i128 {
-        env.storage()
-            .persistent()
-            .get(&DataKey::DonorTotal(campaign_id, donor))
-            .unwrap_or(0)
+    pub fn campaigns_by_creator(env: Env, creator: Address, start: u32, limit: u32) -> Vec<u32> {
+        Self::read_index(
+            &env,
+            DataKey::CreatorCampaignCount(creator.clone()),
+            |n| DataKey::CreatorCampaign(creator.clone(), n),
+            start,
+            limit,
+        )
+    }
+
+    /// Returns the ids of the campaigns `donor` gave to, each once, in the
+    /// order of the donor's first gift to each.
+    ///
+    /// # Arguments
+    /// * `donor` - donor address.
+    /// * `start` - 0-based position to start from.
+    /// * `limit` - page size, capped at `MAX_PAGE_LIMIT` (50).
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn donor_campaigns(env: Env, donor: Address, start: u32, limit: u32) -> Vec<u32> {
+        Self::read_index(
+            &env,
+            DataKey::DonorCampaignCount(donor.clone()),
+            |n| DataKey::DonorCampaign(donor.clone(), n),
+            start,
+            limit,
+        )
+    }
+
+    /// Returns `(id, raised, donor_count, open)` for each id that exists, in
+    /// the order given. Unknown ids are skipped.
+    ///
+    /// # Arguments
+    /// * `ids` - up to `MAX_TOTALS_IDS` (50) campaign ids.
+    ///
+    /// # Auth
+    /// None, read only.
+    ///
+    /// # Errors
+    /// * `InvalidBatchSize` if `ids` has more than 50 entries.
+    ///
+    /// # Events
+    /// None.
+    pub fn campaign_totals(
+        env: Env,
+        ids: Vec<u32>,
+    ) -> Result<Vec<(u32, i128, u32, bool)>, DonationError> {
+        if ids.len() > MAX_TOTALS_IDS {
+            return Err(DonationError::InvalidBatchSize);
+        }
+        let mut out = Vec::new(&env);
+        for id in ids.iter() {
+            let found: Option<Campaign> = env.storage().persistent().get(&DataKey::Campaign(id));
+            if let Some(c) = found {
+                out.push_back((c.id, c.raised, c.donor_count, c.open));
+            }
+        }
+        Ok(out)
     }
 
     // -- Campaign URI -----------------------------------------------------
@@ -971,8 +1180,67 @@ impl Donations {
     fn put_campaign_stats(env: &Env, id: u32, stats: &CampaignStats) {
         let key = DataKey::CampaignStats(id);
         env.storage().persistent().set(&key, stats);
+    /// Appends `id` to a per-address list stored as a count key plus one
+    /// persistent entry per position, and extends the TTL of both.
+    fn append_index(env: &Env, count_key: DataKey, item_key: impl Fn(u32) -> DataKey, id: u32) {
+        let store = env.storage().persistent();
+        let n: u32 = store.get(&count_key).unwrap_or(0);
+        let key = item_key(n);
+        store.set(&key, &id);
+        store.extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        store.set(&count_key, &(n + 1));
+        store.extend_ttl(&count_key, TTL_THRESHOLD, TTL_EXTEND);
+    }
+
+    /// Reads up to `limit` (capped at `MAX_PAGE_LIMIT`) ids from a list
+    /// written by `append_index`, starting at position `start`.
+    fn read_index(
+        env: &Env,
+        count_key: DataKey,
+        item_key: impl Fn(u32) -> DataKey,
+        start: u32,
+        limit: u32,
+    ) -> Vec<u32> {
+        let store = env.storage().persistent();
+        let n: u32 = store.get(&count_key).unwrap_or(0);
+        let end = start.saturating_add(limit.min(MAX_PAGE_LIMIT)).min(n);
+        let mut out = Vec::new(env);
+        for i in start..end {
+            if let Some(id) = store.get::<DataKey, u32>(&item_key(i)) {
+                out.push_back(id);
+            }
+        }
+        out
+    }
+
+    fn put_campaign(env: &Env, c: &Campaign) {
+        let key = DataKey::Campaign(c.id);
+        env.storage().persistent().set(&key, c);
         env.storage()
             .persistent()
             .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
     }
+}
+
+/// Fails with `TextTooLong` if `text` is longer than `max` bytes, and with
+/// `InvalidText` if it contains a control character: a byte below 0x20 (a
+/// newline is allowed only when `allow_newline` is set) or 0x7f. Bytes of
+/// multi-byte UTF-8 characters are all 0x80 or above, so emoji and accented
+/// letters pass.
+fn check_text(text: &String, max: u32, allow_newline: bool) -> Result<(), DonationError> {
+    if text.len() > max {
+        return Err(DonationError::TextTooLong);
+    }
+    let mut buf = [0u8; MAX_TEXT_LEN as usize];
+    let bytes = buf
+        .get_mut(..text.len() as usize)
+        .ok_or(DonationError::TextTooLong)?;
+    text.copy_into_slice(bytes);
+    let bad = bytes
+        .iter()
+        .any(|&b| (b < 0x20 && !(allow_newline && b == b'\n')) || b == 0x7f);
+    if bad {
+        return Err(DonationError::InvalidText);
+    }
+    Ok(())
 }
