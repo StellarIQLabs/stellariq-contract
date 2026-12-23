@@ -23,7 +23,7 @@ use soroban_sdk::{
 contractmeta!(key = "name", val = "StellarIQ Give donations");
 contractmeta!(
     key = "desc",
-    val = "Non-custodial charity campaigns: donations go straight to the beneficiary and leave an on-chain receipt."
+    val = "Non-custodial charity donations with on-chain receipts"
 );
 contractmeta!(
     key = "source_repo",
@@ -717,8 +717,7 @@ impl Donations {
     /// None, read only.
     ///
     /// # Errors
-    /// * `CampaignNotFound` if no campaign has `campaign_id`, so a mistyped id
-    ///   is not mistaken for a donor who gave nothing.
+    /// * `CampaignNotFound` if no campaign has `campaign_id`.
     ///
     /// # Events
     /// None.
@@ -740,14 +739,9 @@ impl Donations {
     /// Returns the ids of the campaigns `creator` opened, oldest first.
     ///
     /// # Arguments
-    /// * `creator` - address that called `create_campaign`.
-    /// * `start` - 0-based position in the creator's list to start from.
-    /// * `limit` - most ids to return. Values above `MAX_PAGE_LIMIT` (50) are
-    ///   lowered to 50.
-    ///
-    /// Returns an empty list when `start` is past the end or `limit` is 0.
-    /// To read every page, call again with `start` increased by the number of
-    /// ids returned until fewer than `limit` come back.
+    /// * `creator` - campaign creator.
+    /// * `start` - 0-based position to start from.
+    /// * `limit` - page size, capped at `MAX_PAGE_LIMIT` (50).
     ///
     /// # Auth
     /// None, read only.
@@ -767,17 +761,13 @@ impl Donations {
         )
     }
 
-    /// Returns the ids of the campaigns `donor` has given to, in the order of
-    /// their first donation to each. A campaign appears once however many
-    /// times the donor gave to it.
+    /// Returns the ids of the campaigns `donor` gave to, each once, in the
+    /// order of the donor's first gift to each.
     ///
     /// # Arguments
     /// * `donor` - donor address.
-    /// * `start` - 0-based position in the donor's list to start from.
-    /// * `limit` - most ids to return. Values above `MAX_PAGE_LIMIT` (50) are
-    ///   lowered to 50.
-    ///
-    /// Returns an empty list when `start` is past the end or `limit` is 0.
+    /// * `start` - 0-based position to start from.
+    /// * `limit` - page size, capped at `MAX_PAGE_LIMIT` (50).
     ///
     /// # Auth
     /// None, read only.
