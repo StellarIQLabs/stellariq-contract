@@ -93,6 +93,22 @@ cargo test --workspace
 python3 scripts/check-deployments.py
 ```
 
+### Contract metadata
+
+The WASM carries key and value metadata set with `contractmeta!` in
+[`contracts/donations/src/lib.rs`](contracts/donations/src/lib.rs): `name`,
+`desc`, `source_repo` and `version` (the crate version from `Cargo.toml`).
+Read it from a local build or from a deployed contract:
+
+```sh
+stellar contract build
+stellar contract info meta --wasm target/wasm32v1-none/release/stellariq_donations.wasm
+
+stellar contract info meta --network testnet --contract-id <contract id>
+```
+
+The SDK and CLI also add their own entries (`rsver`, `rssdkver`, `cliver`).
+
 ### WASM size budget
 
 `./scripts/check-wasm-size.sh` prints the size of the release WASM and fails

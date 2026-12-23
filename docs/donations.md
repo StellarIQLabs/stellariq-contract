@@ -31,7 +31,8 @@ transparency.
 | `set_paused(paused)` | admin | emergency stop |
 | `allow_token(token)` | admin | lets new campaigns use `token` |
 | `disallow_token(token)` | admin | blocks new campaigns with `token`; existing ones are unaffected |
-| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only |
+| `get_campaign`, `campaign_count`, `get_receipt`, `receipt_count`, `donor_total`, `is_paused`, `is_token_allowed`, `admin_address` | none | read only; `donor_total` fails with `CampaignNotFound` for an unknown campaign |
+| `campaigns_by_creator(creator, start, limit)`, `donor_campaigns(donor, start, limit)` | none | read only; paged campaign ids, `limit` capped at 50 |
 
 ## Events
 
