@@ -75,6 +75,9 @@ pub enum DonationError {
     SelfDonation = 13,
     /// Returned by `create_campaign` when the token is not on the allowlist.
     TokenNotAllowed = 14,
+    /// Returned by `create_campaign` when `beneficiary` equals `token`.
+    /// Sending a token to its own contract address is unrecoverable.
+    BeneficiaryIsToken = 15,
 }
 
 #[contracttype]
@@ -387,6 +390,7 @@ impl Donations {
     /// * `TextTooLong` if the title is empty or too long, or the description
     ///   is too long.
     /// * `TokenNotAllowed` if `token` is not on the allowlist.
+    /// * `BeneficiaryIsToken` if `beneficiary` equals `token`.
     ///
     /// # Events
     /// * `campaign_created`, with the campaign id as its topic.
@@ -415,6 +419,9 @@ impl Donations {
         }
         if !Self::is_token_allowed(env.clone(), token.clone()) {
             return Err(DonationError::TokenNotAllowed);
+        }
+        if beneficiary == token {
+            return Err(DonationError::BeneficiaryIsToken);
         }
 
         let id: u32 = Self::campaign_count(env.clone()) + 1;

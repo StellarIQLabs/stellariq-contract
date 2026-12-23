@@ -148,6 +148,7 @@ number, so existing values are never renumbered.
 | 12 | ReceiptNotFound | unknown receipt id |
 | 13 | SelfDonation | donor is the campaign beneficiary |
 | 14 | TokenNotAllowed | `create_campaign` with a token not on the allowlist |
+| 15 | BeneficiaryIsToken | `create_campaign` when `beneficiary` equals `token` |
 
 ## 7. Related documents
 
