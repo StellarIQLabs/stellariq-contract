@@ -240,6 +240,72 @@ fn pause_blocks_donations() {
     );
 }
 
+#[test]
+fn unpausing_restores_donations() {
+    let f = setup();
+    let id = open_campaign(&f);
+    let memo = String::from_str(&f.env, "");
+
+    assert!(!f.client.is_paused());
+    f.client.set_paused(&true);
+    assert!(f.client.is_paused());
+    assert_eq!(
+        f.client.try_donate(&f.donor, &id, &10, &memo),
+        Err(Ok(DonationError::Paused))
+    );
+
+    f.client.set_paused(&false);
+    assert!(!f.client.is_paused());
+    assert_eq!(f.client.donate(&f.donor, &id, &10, &memo), 1);
+    assert_eq!(f.client.get_campaign(&id).raised, 10);
+    assert_eq!(f.client.receipt_count(), 1);
+}
+
+/// Minimal SEP-41 token that never overflows a balance, so a donation can
+/// push `campaign.raised` right up to `i128::MAX` and exercise `checked_add`.
+#[soroban_sdk::contract]
+struct UnlimitedToken;
+
+#[soroban_sdk::contractimpl]
+impl UnlimitedToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+}
+
+#[test]
+fn overflowing_campaign_total_is_rejected_without_changing_state() {
+    let f = setup();
+    let token = f.env.register(UnlimitedToken, ());
+    f.client.allow_token(&token);
+    let id = f.client.create_campaign(
+        &f.admin,
+        &f.charity,
+        &token,
+        &String::from_str(&f.env, "Huge goal"),
+        &String::from_str(&f.env, ""),
+        &i128::MAX,
+        &10_000,
+    );
+    let first_donor = Address::generate(&f.env);
+    let second_donor = Address::generate(&f.env);
+    let memo = String::from_str(&f.env, "");
+    let first = i128::MAX - 10;
+
+    assert_eq!(f.client.donate(&first_donor, &id, &first, &memo), 1);
+
+    // raised + 11 overflows i128::MAX.
+    assert_eq!(
+        f.client.try_donate(&second_donor, &id, &11, &memo),
+        Err(Ok(DonationError::InvalidAmount))
+    );
+
+    let c = f.client.get_campaign(&id);
+    assert_eq!(c.raised, first);
+    assert_eq!(c.donation_count, 1);
+    assert_eq!(c.donor_count, 1);
+    assert_eq!(f.client.receipt_count(), 1);
+    assert_eq!(f.client.donor_total(&id, &second_donor), 0);
+}
+
 // -- Token allowlist ------------------------------------------------------
 
 fn new_token(f: &Fixture) -> Address {
