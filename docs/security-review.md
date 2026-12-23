@@ -31,9 +31,10 @@ review, not an external audit.
 | Authorization | `donate` requires the donor's auth, `create_campaign` the creator's, `close_campaign` the caller's plus a creator or admin check, `set_paused` the admin's. |
 | Initialization | The admin is set by `__constructor` in the deploy transaction, so it cannot be front-run. |
 | Arithmetic | `raised` uses `checked_add`. The release profile keeps `overflow-checks = true`, so counters panic instead of wrapping. |
-| Input limits | Goal and amount must be positive, the deadline must be in the future, and title, description and memo are length limited. |
+| Input limits | Goal and amount must be positive, the deadline must be in the future, and title, description and memo are length limited and reject control characters (newlines are allowed only in the description). |
+| Batches | `donate_many` takes at most 5 gifts and runs the same checks as `donate` for each; any failure reverts the whole call. `campaign_totals` reads at most 50 campaigns. |
 | Atomicity | If the token transfer fails, the whole invocation reverts: no receipt, no event, no total change. |
-| Panics | No `unwrap`, `expect` or `panic!` in contract code. |
+| Panics | No `unwrap`, `expect` or `panic!` in contract code. Enforced by `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]` in `lib.rs`, which CI's clippy job checks; test code is exempt. |
 
 ## 4. Open risks
 

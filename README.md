@@ -13,9 +13,9 @@ public on-chain receipt.
 
 | Area | Details |
 |---|---|
-| Entry points | `create_campaign`, `donate`, `close_campaign`; admin controls: `set_paused`, `allow_token`, `disallow_token` |
+| Entry points | `create_campaign`, `donate`, `donate_many`, `close_campaign`; admin controls: `set_paused`, `allow_token`, `disallow_token` |
 | Events | `campaign_created`, `donation_made`, `campaign_closed`, `goal_reached`, `token_allowed`, `token_disallowed` |
-| Errors | `DonationError` codes 1-14 ([reference](docs/architecture.md#6-errors)) |
+| Errors | `DonationError` codes 1-16 ([reference](docs/architecture.md#6-errors)) |
 | Live testnet contract | [`CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX`](https://stellar.expert/explorer/testnet/contract/CBCHKIDRFJ4KO2DGJEP75NJPYN65YVD6QOVVHC5IU7PRTHGHW75OF2KX) |
 
 - Donations: [`docs/donations.md`](docs/donations.md)
